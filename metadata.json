@@ -1,0 +1,6 @@
+{
+  "name": "RMSA Government School Hunsikatte",
+  "description": "School Management, Online Attendance, Fee Payment Gateway, and Real-Time Notification Portal for RMSA Government School Hunsikatte.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

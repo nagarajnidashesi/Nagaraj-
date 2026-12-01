@@ -1,0 +1,49 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.hero-lavender-gradient {
+  background: radial-gradient(circle at 82% 28%, rgba(249, 168, 212, 0.65) 0%, rgba(196, 181, 253, 0.25) 42%, transparent 72%),
+    linear-gradient(125deg, #8b7ae6 0%, #a992ee 38%, #d7b1eb 72%, #f7cbe2 100%);
+}
+
+.dark .dashboard-cosmic-bg {
+  background-color: #0b0e19;
+  background-image:
+    radial-gradient(ellipse 65% 45% at 15% 10%, rgba(99, 102, 241, 0.14), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 85% 15%, rgba(45, 212, 191, 0.08), transparent 70%),
+    radial-gradient(ellipse 60% 45% at 50% 95%, rgba(139, 92, 246, 0.1), transparent 70%);
+}
+
+.dashboard-cosmic-bg {
+  background-color: #f4f6fb;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

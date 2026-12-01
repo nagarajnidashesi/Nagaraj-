@@ -1,0 +1,361 @@
+import React, { useState } from 'react';
+import {
+  Bus,
+  MapPin,
+  Plus,
+  Radio,
+  Navigation,
+  X,
+} from 'lucide-react';
+import { Student, TransportRoute, TransportVehicle } from '../types';
+import {
+  logTransportCheckpoint,
+  saveTransportRoute,
+  saveTransportVehicle,
+} from '../lib/erpService';
+import { useToast } from '../context/ToastContext';
+
+interface TransportViewProps {
+  vehicles: TransportVehicle[];
+  routes: TransportRoute[];
+  students: Student[];
+  canManage: boolean;
+}
+
+export function TransportView({
+  vehicles,
+  routes,
+  students,
+  canManage,
+}: TransportViewProps) {
+  const { showToast } = useToast();
+  const [vehicleModal, setVehicleModal] = useState(false);
+  const [routeModal, setRouteModal] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // Vehicle form
+  const [busNumber, setBusNumber] = useState('');
+  const [registrationNo, setRegistrationNo] = useState('');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [capacity, setCapacity] = useState('40');
+
+  // Route form
+  const [routeName, setRouteName] = useState('');
+  const [vehicleId, setVehicleId] = useState(vehicles[0]?.id || '');
+  const [stopsInput, setStopsInput] = useState('Anaji Cross, Mayakonda Circle, RMSA Gate');
+  const [morningPickupTime, setMorningPickupTime] = useState('08:05');
+  const [eveningDropTime, setEveningDropTime] = useState('16:40');
+  const [monthlyFee, setMonthlyFee] = useState('450');
+
+  const handleSaveVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await saveTransportVehicle({
+        busNumber,
+        registrationNo,
+        driverName,
+        driverPhone,
+        capacity: Number(capacity) || 40,
+        occupiedSeats: 0,
+        gpsTrackerNote: 'Checkpoint mode active (live GPS requires hardware webhook)',
+        status: 'active',
+      });
+      showToast('Vehicle Registered', `${busNumber} added to fleet.`, 'success');
+      setVehicleModal(false);
+      setBusNumber('');
+      setRegistrationNo('');
+      setDriverName('');
+      setDriverPhone('');
+    } catch (err) {
+      showToast('Error', err instanceof Error ? err.message : 'Unable to save vehicle.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const veh = vehicles.find((v) => v.id === vehicleId) || vehicles[0];
+    if (!veh) {
+      showToast('Register Bus First', 'Add a transport vehicle before creating a route.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const stops = stopsInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await saveTransportRoute({
+        routeName,
+        vehicleId: veh.id,
+        busNumber: veh.busNumber,
+        stops: stops.length > 0 ? stops : ['Main Campus Gate'],
+        morningPickupTime,
+        eveningDropTime,
+        monthlyFee: Number(monthlyFee) || 450,
+        lastCheckpoint: stops[0] || 'Depot',
+        lastCheckpointAt: new Date().toISOString(),
+      });
+      showToast('Route Saved', `${routeName} assigned to ${veh.busNumber}.`, 'success');
+      setRouteModal(false);
+      setRouteName('');
+    } catch (err) {
+      showToast('Error', err instanceof Error ? err.message : 'Unable to save route.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckpoint = async (route: TransportRoute, stopName: string) => {
+    try {
+      await logTransportCheckpoint(route, stopName);
+      showToast('Checkpoint Logged', `${route.busNumber} reached ${stopName}.`, 'info');
+    } catch (err) {
+      showToast('Error', err instanceof Error ? err.message : 'Unable to update checkpoint.', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/20 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+        <div className="flex items-center gap-2.5">
+          <Radio className="w-4 h-4 text-amber-500 shrink-0" />
+          <span>
+            Route stop checkpoints are logged live by transport staff. Automated satellite GPS telemetry requires physical vehicle GPS tracker hardware webhooks.
+          </span>
+        </div>
+        {canManage && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVehicleModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Bus
+            </button>
+            <button
+              type="button"
+              onClick={() => setRouteModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 text-white font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Route
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Fleet Vehicles */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {vehicles.map((v) => (
+          <div
+            key={v.id}
+            className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
+                  <Bus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-mono font-bold text-sm">{v.busNumber}</h3>
+                  <p className="text-[11px] text-slate-400">{v.registrationNo}</p>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-emerald-500 capitalize">{v.status}</span>
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <p>Driver: <strong>{v.driverName}</strong> · {v.driverPhone}</p>
+              <p className="font-mono">Occupancy: {v.occupiedSeats} / {v.capacity} seats</p>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Routes & Checkpoints */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {routes.map((r) => {
+          const assignedStudents = students.filter((s) => s.transportRouteId === r.id).length;
+          return (
+            <div
+              key={r.id}
+              className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-mono text-[11px] text-indigo-400">
+                    {r.busNumber} · Pickup {r.morningPickupTime} · Drop {r.eveningDropTime}
+                  </p>
+                  <h3 className="font-display text-base font-bold mt-0.5">{r.routeName}</h3>
+                </div>
+                <span className="font-mono text-xs font-semibold text-teal-400">
+                  ₹{r.monthlyFee}/mo
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {r.stops.map((stop) => {
+                  const isCurrent = r.lastCheckpoint === stop;
+                  return (
+                    <button
+                      key={stop}
+                      type="button"
+                      disabled={!canManage}
+                      onClick={() => handleCheckpoint(r, stop)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                        isCurrent
+                          ? 'bg-teal-500/20 text-teal-400 border border-teal-500/40 font-semibold'
+                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:bg-indigo-500/15'
+                      }`}
+                    >
+                      <MapPin className="w-3 h-3" />
+                      {stop}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-white/10">
+                <span className="inline-flex items-center gap-1.5">
+                  <Navigation className="w-3.5 h-3.5 text-teal-400" />
+                  Last stop: <strong>{r.lastCheckpoint || 'Pending'}</strong>
+                </span>
+                <span className="font-mono">{assignedStudents} linked students</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add Bus Modal */}
+      {vehicleModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveVehicle}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold">Register School Bus</h3>
+              <button type="button" onClick={() => setVehicleModal(false)}>
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <input
+                required
+                placeholder="Bus Number (e.g. KA-17-F-4210)"
+                value={busNumber}
+                onChange={(e) => setBusNumber(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+              />
+              <input
+                required
+                placeholder="Registration Number"
+                value={registrationNo}
+                onChange={(e) => setRegistrationNo(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+              />
+              <input
+                required
+                placeholder="Driver Full Name"
+                value={driverName}
+                onChange={(e) => setDriverName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+              />
+              <input
+                required
+                placeholder="Driver Phone (+91 ...)"
+                value={driverPhone}
+                onChange={(e) => setDriverPhone(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+              />
+              <input
+                type="number"
+                min={10}
+                max={80}
+                value={capacity}
+                onChange={(e) => setCapacity(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setVehicleModal(false)} className="px-4 py-2 rounded-xl border border-white/10 text-xs font-semibold">Cancel</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Save Bus</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Route Modal */}
+      {routeModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveRoute}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold">Add Transport Route</h3>
+              <button type="button" onClick={() => setRouteModal(false)}>
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <input
+                required
+                placeholder="Route Name"
+                value={routeName}
+                onChange={(e) => setRouteName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+              />
+              <select
+                value={vehicleId}
+                onChange={(e) => setVehicleId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0f1322] text-sm"
+              >
+                {vehicles.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.busNumber} ({v.driverName})
+                  </option>
+                ))}
+              </select>
+              <input
+                required
+                placeholder="Comma-separated stops"
+                value={stopsInput}
+                onChange={(e) => setStopsInput(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  value={morningPickupTime}
+                  onChange={(e) => setMorningPickupTime(e.target.value)}
+                  placeholder="08:05"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+                />
+                <input
+                  value={eveningDropTime}
+                  onChange={(e) => setEveningDropTime(e.target.value)}
+                  placeholder="16:40"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+                />
+                <input
+                  type="number"
+                  value={monthlyFee}
+                  onChange={(e) => setMonthlyFee(e.target.value)}
+                  placeholder="450"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRouteModal(false)} className="px-4 py-2 rounded-xl border border-white/10 text-xs font-semibold">Cancel</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-semibold">Save Route</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

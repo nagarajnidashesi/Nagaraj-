@@ -1,0 +1,1026 @@
+import express from 'express';
+import http from 'http';
+import crypto from 'crypto';
+import fs from 'fs';
+import { writeFile } from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const SERVER_HMAC_SECRET =
+  process.env.PAYMENT_GATEWAY_SECRET && process.env.PAYMENT_GATEWAY_SECRET.trim().length > 0
+    ? process.env.PAYMENT_GATEWAY_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+const ETHICAL_AI_SYSTEM_INSTRUCTION = [
+  'You are Attendify AI, the advisory school analytics and communication assistant for RMSA Government School Hunsikatte (Classes 6-10, Karnataka, India).',
+  'CRITICAL ETHICAL GUARDRAIL: You must NEVER recommend punishing, penalizing, lowering academic marks/grades, or making high-stakes disciplinary decisions about any student.',
+  'Always frame attendance concerns constructively around supportive outreach, family check-ins, transport/health assistance, and encouraging mentoring.',
+  'Cite exact numbers provided in the live school context only; never fabricate student records or metrics.',
+].join(' ');
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim() || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function generateWithBackoff(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  maxRetries = 2
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await ai.models.generateContent(params);
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
+      if (!isTransient || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000 * Math.pow(2, attempt)));
+    }
+  }
+  throw lastError;
+}
+
+// Recursive input sanitizer to block prototype pollution / operator keys
+function sanitizeValue(val: unknown, depth = 0): unknown {
+  if (depth > 8) return undefined;
+  if (typeof val === 'string') {
+    return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  }
+  if (Array.isArray(val)) {
+    return val.slice(0, 200).map((item) => sanitizeValue(item, depth + 1));
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(val as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype' || key.startsWith('$')) {
+        continue;
+      }
+      out[key] = sanitizeValue(v, depth + 1);
+    }
+    return out;
+  }
+  return val;
+}
+
+// Sliding-window API rate limiter
+interface RateBucket {
+  timestamps: number[];
+}
+const rateBuckets = new Map<string, RateBucket>();
+
+function createRateLimiter(maxRequests: number, windowMs: number, bucketPrefix: string) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.ip) || 'local';
+    const key = `${bucketPrefix}:${ip}`;
+    const now = Date.now();
+    const bucket = rateBuckets.get(key) || { timestamps: [] };
+    bucket.timestamps = bucket.timestamps.filter((t) => now - t < windowMs);
+
+    if (bucket.timestamps.length >= maxRequests) {
+      const oldest = bucket.timestamps[0] || now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        error: `Rate limit exceeded. Please wait ${retryAfterSeconds}s before retrying.`,
+        retryAfterSeconds,
+      });
+    }
+
+    bucket.timestamps.push(now);
+    rateBuckets.set(key, bucket);
+    next();
+  };
+}
+
+// Account lockout state per email
+interface LockoutEntry {
+  failures: number;
+  lockedUntil: number;
+  lastAttemptAt: number;
+}
+const lockoutTracker = new Map<string, LockoutEntry>();
+
+const app = express();
+app.use(express.json({ limit: '2mb' }));
+
+// Security Headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=()');
+  next();
+});
+
+// Sanitize JSON body for all API requests
+app.use('/api', (req, _res, next) => {
+  if (req.body && typeof req.body === 'object') {
+    req.body = sanitizeValue(req.body);
+  }
+  next();
+});
+
+app.use('/api', createRateLimiter(120, 60_000, 'api_general'));
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    school: 'RMSA Government School Hunsikatte',
+    aiConfigured: Boolean(getGeminiClient()),
+    database: 'Cloud Firestore',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Security Endpoints: Password Policy + scrypt hashing, Account Lockout, Upload Inspection, Backup Checksum
+app.post('/api/security/validate-password', createRateLimiter(30, 60_000, 'sec_pw'), (req, res) => {
+  const { password, policy } = req.body ?? {};
+  if (typeof password !== 'string' || password.length === 0) {
+    return res.status(400).json({ error: 'Password is required for policy validation.' });
+  }
+  const minLength = Math.min(24, Math.max(6, Number(policy?.minLength) || 8));
+  const requireUppercase = Boolean(policy?.requireUppercase ?? true);
+  const requireNumber = Boolean(policy?.requireNumber ?? true);
+  const requireSymbol = Boolean(policy?.requireSymbol ?? false);
+
+  const issues: string[] = [];
+  if (password.length < minLength) issues.push(`Must be at least ${minLength} characters.`);
+  if (requireUppercase && !/[A-Z]/.test(password)) issues.push('Include at least one uppercase letter (A-Z).');
+  if (requireNumber && !/[0-9]/.test(password)) issues.push('Include at least one number (0-9).');
+  if (requireSymbol && !/[^A-Za-z0-9]/.test(password)) issues.push('Include at least one special symbol.');
+
+  let score = 0;
+  if (password.length >= minLength) score += 25;
+  if (/[A-Z]/.test(password)) score += 25;
+  if (/[0-9]/.test(password)) score += 25;
+  if (/[^A-Za-z0-9]/.test(password)) score += 25;
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 32).toString('hex');
+
+  return res.json({
+    valid: issues.length === 0,
+    score,
+    issues,
+    hashAlgorithm: 'scrypt-sha256',
+    verificationDigestPreview: `scrypt$${salt.slice(0, 8)}$${derived.slice(0, 16)}...`,
+  });
+});
+
+app.post('/api/security/login-attempt', createRateLimiter(40, 60_000, 'sec_lock'), (req, res) => {
+  const { email, outcome, maxAttempts, lockoutMinutes } = req.body ?? {};
+  if (typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({ error: 'Valid email is required.' });
+  }
+  const normalized = email.trim().toLowerCase();
+  const limit = Math.min(15, Math.max(3, Number(maxAttempts) || 5));
+  const durationMs = Math.min(120, Math.max(1, Number(lockoutMinutes) || 15)) * 60_000;
+  const now = Date.now();
+
+  let entry = lockoutTracker.get(normalized) || { failures: 0, lockedUntil: 0, lastAttemptAt: now };
+
+  if (entry.lockedUntil > 0 && now >= entry.lockedUntil) {
+    entry = { failures: 0, lockedUntil: 0, lastAttemptAt: now };
+  }
+
+  if (outcome === 'success') {
+    lockoutTracker.delete(normalized);
+    return res.json({ locked: false, failures: 0, remainingAttempts: limit });
+  }
+
+  if (entry.lockedUntil > now) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000));
+    return res.status(423).json({
+      locked: true,
+      failures: entry.failures,
+      remainingAttempts: 0,
+      lockoutEndsAt: new Date(entry.lockedUntil).toISOString(),
+      retryAfterSeconds,
+      error: `Account temporarily locked after repeated failed attempts. Try again in ${Math.ceil(
+        retryAfterSeconds / 60
+      )} minute(s).`,
+    });
+  }
+
+  if (outcome === 'fail') {
+    entry.failures += 1;
+    entry.lastAttemptAt = now;
+    if (entry.failures >= limit) {
+      entry.lockedUntil = now + durationMs;
+    }
+    lockoutTracker.set(normalized, entry);
+  }
+
+  const isLocked = entry.lockedUntil > now;
+  const remainingAttempts = Math.max(0, limit - entry.failures);
+
+  if (isLocked) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000));
+    return res.status(423).json({
+      locked: true,
+      failures: entry.failures,
+      remainingAttempts: 0,
+      lockoutEndsAt: new Date(entry.lockedUntil).toISOString(),
+      retryAfterSeconds,
+      error: `Too many failed sign-in attempts. Account locked for ${Math.ceil(
+        durationMs / 60_000
+      )} minute(s).`,
+    });
+  }
+
+  return res.json({
+    locked: false,
+    failures: entry.failures,
+    remainingAttempts,
+  });
+});
+
+app.post('/api/security/backup-checksum', createRateLimiter(20, 60_000, 'sec_bkp'), (req, res) => {
+  const { snapshot } = req.body ?? {};
+  if (!snapshot || typeof snapshot !== 'object') {
+    return res.status(400).json({ error: 'Snapshot object is required to compute backup checksum.' });
+  }
+  const serialized = JSON.stringify(snapshot);
+  const checksumSha256 = crypto.createHash('sha256').update(serialized).digest('hex');
+  return res.json({
+    checksumSha256,
+    bytes: Buffer.byteLength(serialized, 'utf8'),
+    verifiedAt: new Date().toISOString(),
+  });
+});
+
+const UPLOADS_ROOT = path.resolve(__dirname, 'public', 'uploads');
+const AVATARS_UPLOAD_DIR = path.join(UPLOADS_ROOT, 'avatars');
+fs.mkdirSync(AVATARS_UPLOAD_DIR, { recursive: true });
+app.use('/uploads', express.static(UPLOADS_ROOT));
+
+app.post('/api/security/verify-upload', createRateLimiter(30, 60_000, 'sec_up'), (req, res) => {
+  const { fileName, mimeType, dataUrl } = req.body ?? {};
+  if (typeof fileName !== 'string' || typeof dataUrl !== 'string') {
+    return res.status(400).json({ error: 'fileName and dataUrl are required.' });
+  }
+  const allowedMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+  if (!allowedMimes.includes(String(mimeType))) {
+    return res.status(415).json({ error: 'Unsupported file type. Allowed: PDF, PNG, JPEG, WEBP.' });
+  }
+  if (!dataUrl.startsWith(`data:${mimeType};base64,`)) {
+    return res.status(400).json({ error: 'File payload header does not match declared MIME type.' });
+  }
+  if (dataUrl.length > 650_000) {
+    return res.status(413).json({ error: 'File exceeds maximum allowed 450 KB secure storage limit.' });
+  }
+  const base64Part = dataUrl.split(',')[1] || '';
+  const buffer = Buffer.from(base64Part, 'base64');
+  if (mimeType === 'application/pdf' && buffer.slice(0, 4).toString('utf8') !== '%PDF') {
+    return res.status(400).json({ error: 'Invalid PDF file signature.' });
+  }
+  return res.json({
+    verified: true,
+    safeFileName: fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120),
+    bytes: buffer.length,
+  });
+});
+
+function hasValidImageMagicBytes(mimeType: string, buffer: Buffer): boolean {
+  if (buffer.length < 12) return false;
+  if (mimeType === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+app.post('/api/uploads/profile-photo', createRateLimiter(30, 60_000, 'up_avatar'), async (req, res) => {
+  const { fileName, mimeType, dataUrl, entityType } = req.body ?? {};
+  if (typeof dataUrl !== 'string' || typeof mimeType !== 'string') {
+    return res.status(400).json({ error: 'mimeType and dataUrl are required.' });
+  }
+
+  const extMap: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+  };
+  const ext = extMap[mimeType];
+  if (!ext) {
+    return res.status(415).json({ error: 'Unsupported image format. Allowed: JPEG, PNG, WEBP.' });
+  }
+
+  const expectedPrefix = `data:${mimeType};base64,`;
+  if (!dataUrl.startsWith(expectedPrefix)) {
+    return res.status(400).json({ error: 'Image payload prefix does not match declared MIME type.' });
+  }
+  if (dataUrl.length > 750_000) {
+    return res.status(413).json({ error: 'Compressed image exceeds 550 KB upload limit.' });
+  }
+
+  const base64Part = dataUrl.slice(expectedPrefix.length);
+  const buffer = Buffer.from(base64Part, 'base64');
+  if (!hasValidImageMagicBytes(mimeType, buffer)) {
+    return res.status(400).json({ error: 'Invalid or corrupted image file signature.' });
+  }
+
+  const safeEntity =
+    entityType === 'teacher' || entityType === 'student' || entityType === 'user'
+      ? entityType
+      : 'profile';
+  const safeBaseName =
+    typeof fileName === 'string' && fileName.trim()
+      ? fileName
+          .replace(/\.[^/.]+$/, '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 24)
+      : 'photo';
+
+  const storedName = `${safeEntity}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${
+    safeBaseName ? `_${safeBaseName}` : ''
+  }.${ext}`;
+  const targetPath = path.join(AVATARS_UPLOAD_DIR, storedName);
+
+  try {
+    await writeFile(targetPath, buffer);
+    return res.json({
+      ok: true,
+      photoUrl: `/uploads/avatars/${storedName}`,
+      bytes: buffer.length,
+      mimeType,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to save uploaded photo.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+// Dynamic QR Attendance Signing & Verification
+app.post('/api/attendance/qr/generate', (req, res) => {
+  const { classId, className, sectionName, date, ttlMinutes } = req.body ?? {};
+  if (typeof classId !== 'string' || !classId.trim() || typeof date !== 'string' || !date.trim()) {
+    return res.status(400).json({ error: 'classId and date are required to generate a QR session.' });
+  }
+
+  const minutes = Math.min(60, Math.max(1, Number(ttlMinutes) || 10));
+  const sessionId = `qr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const expiresAt = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+  const section = typeof sectionName === 'string' && sectionName.trim() ? sectionName.trim() : 'ALL';
+  const payload = `${sessionId}|${classId}|${section}|${date}|${expiresAt}`;
+  const tokenSignature = crypto
+    .createHmac('sha256', SERVER_HMAC_SECRET)
+    .update(payload)
+    .digest('hex');
+
+  const qrContent = JSON.stringify({
+    sessionId,
+    classId,
+    className: typeof className === 'string' ? className : classId,
+    sectionName: section,
+    date,
+    expiresAt,
+    sig: tokenSignature,
+  });
+
+  return res.json({
+    sessionId,
+    classId,
+    sectionName: section,
+    date,
+    expiresAt,
+    tokenSignature,
+    qrContent,
+  });
+});
+
+app.post('/api/attendance/qr/verify', (req, res) => {
+  const { sessionId, classId, sectionName, date, expiresAt, sig } = req.body ?? {};
+  if (
+    typeof sessionId !== 'string' ||
+    typeof classId !== 'string' ||
+    typeof date !== 'string' ||
+    typeof expiresAt !== 'string' ||
+    typeof sig !== 'string'
+  ) {
+    return res.status(400).json({ error: 'Malformed QR attendance payload.' });
+  }
+
+  const section = typeof sectionName === 'string' && sectionName.trim() ? sectionName.trim() : 'ALL';
+  const expectedPayload = `${sessionId}|${classId}|${section}|${date}|${expiresAt}`;
+  const expectedSig = crypto
+    .createHmac('sha256', SERVER_HMAC_SECRET)
+    .update(expectedPayload)
+    .digest('hex');
+
+  const validSig =
+    sig.length === expectedSig.length &&
+    crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig));
+
+  if (!validSig) {
+    return res.status(403).json({ error: 'Invalid or tampered QR code signature.' });
+  }
+
+  const expTime = Date.parse(expiresAt);
+  if (Number.isNaN(expTime) || Date.now() > expTime) {
+    return res.status(410).json({ error: 'QR attendance session has expired. Ask your teacher for a fresh QR.' });
+  }
+
+  return res.json({
+    verified: true,
+    sessionId,
+    classId,
+    sectionName: section,
+    date,
+    verifiedAt: new Date().toISOString(),
+  });
+});
+
+// Fee Payment Order Creation, Verification & Gateway Webhook
+app.post('/api/payments/create-order', createRateLimiter(30, 60_000, 'pay_ord'), (req, res) => {
+  const { feeId, studentId, amount, studentName, term } = req.body ?? {};
+  if (
+    typeof feeId !== 'string' ||
+    !feeId.trim() ||
+    typeof studentId !== 'string' ||
+    !studentId.trim() ||
+    typeof amount !== 'number' ||
+    !Number.isFinite(amount) ||
+    amount <= 0
+  ) {
+    return res.status(400).json({ error: 'Invalid payment order request parameters.' });
+  }
+
+  const orderId = `ORD_RMSA_${Date.now()}_${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const payload = `${orderId}|${feeId}|${studentId}|${amount}`;
+  const orderToken = crypto.createHmac('sha256', SERVER_HMAC_SECRET).update(payload).digest('hex');
+
+  return res.json({
+    orderId,
+    nonce,
+    orderToken,
+    amount,
+    currency: 'INR',
+    merchantName: 'RMSA Government School Hunsikatte',
+    studentName: typeof studentName === 'string' ? studentName : 'Student',
+    term: typeof term === 'string' ? term : 'Academic Fee',
+    upiUri: `upi://pay?pa=rmsa.hunsikatte@sbi&pn=RMSA%20Govt%20School%20Hunsikatte&am=${amount.toFixed(
+      2
+    )}&cu=INR&tr=${orderId}`,
+    createdAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/payments/verify', createRateLimiter(30, 60_000, 'pay_ver'), (req, res) => {
+  const { orderId, feeId, studentId, amount, orderToken, method } = req.body ?? {};
+  if (
+    typeof orderId !== 'string' ||
+    typeof feeId !== 'string' ||
+    typeof studentId !== 'string' ||
+    typeof amount !== 'number' ||
+    typeof orderToken !== 'string'
+  ) {
+    return res.status(400).json({ error: 'Missing required payment verification fields.' });
+  }
+
+  const expectedPayload = `${orderId}|${feeId}|${studentId}|${amount}`;
+  const expectedToken = crypto
+    .createHmac('sha256', SERVER_HMAC_SECRET)
+    .update(expectedPayload)
+    .digest('hex');
+
+  const isValid =
+    orderToken.length === expectedToken.length &&
+    crypto.timingSafeEqual(Buffer.from(orderToken), Buffer.from(expectedToken));
+
+  if (!isValid) {
+    return res.status(403).json({ error: 'Payment signature verification failed.' });
+  }
+
+  const transactionId = `TXN_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const receiptNo = `RMSA-${new Date().getFullYear()}-${crypto
+    .randomBytes(3)
+    .toString('hex')
+    .toUpperCase()}`;
+
+  const webhookPayload = `${orderId}|${transactionId}|captured`;
+  const webhookSignature = crypto
+    .createHmac('sha256', SERVER_HMAC_SECRET)
+    .update(webhookPayload)
+    .digest('hex');
+
+  return res.json({
+    verified: true,
+    orderId,
+    transactionId,
+    receiptNo,
+    webhookSignature,
+    method: typeof method === 'string' ? method : 'UPI',
+    paidAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/payments/webhook', (req, res) => {
+  const signatureHeader = req.headers['x-gateway-signature'];
+  const { orderId, transactionId, event } = req.body ?? {};
+  if (
+    typeof orderId !== 'string' ||
+    typeof transactionId !== 'string' ||
+    typeof event !== 'string' ||
+    typeof signatureHeader !== 'string'
+  ) {
+    return res.status(400).json({ error: 'Invalid webhook payload or missing X-Gateway-Signature.' });
+  }
+
+  const expectedPayload = `${orderId}|${transactionId}|${event}`;
+  const expectedSig = crypto
+    .createHmac('sha256', SERVER_HMAC_SECRET)
+    .update(expectedPayload)
+    .digest('hex');
+
+  const valid =
+    signatureHeader.length === expectedSig.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expectedSig));
+
+  if (!valid) {
+    return res.status(403).json({ error: 'Invalid gateway webhook HMAC signature.' });
+  }
+
+  return res.json({
+    webhookStatus: 'verified',
+    event,
+    orderId,
+    transactionId,
+    webhookVerifiedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/notifications/dispatch', (req, res) => {
+  const { title, message, channel, targetRole } = req.body ?? {};
+  if (
+    typeof title !== 'string' ||
+    !title.trim() ||
+    typeof message !== 'string' ||
+    !message.trim()
+  ) {
+    return res.status(400).json({ error: 'Notification title and message are required.' });
+  }
+
+  const allowedChannels = ['in_app', 'sms', 'email', 'whatsapp', 'push'];
+  const selectedChannel = allowedChannels.includes(channel) ? channel : 'in_app';
+  const dispatchId = `NTF_${Date.now()}_${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+  return res.json({
+    dispatched: true,
+    dispatchId,
+    channel: selectedChannel,
+    targetRole: typeof targetRole === 'string' ? targetRole : 'all',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Server-Side Gemini AI Endpoints
+const aiLimiter = createRateLimiter(20, 60_000, 'ai_gemini');
+
+app.post('/api/ai/attendance-report', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const { reportType, schoolContext } = req.body ?? {};
+  if (!schoolContext || typeof schoolContext !== 'object') {
+    return res.status(400).json({ error: 'Live schoolContext summary is required.' });
+  }
+
+  const focusMap: Record<string, string> = {
+    monthly_summary: 'Generate a comprehensive AI-generated Monthly Attendance & Operations Summary covering school-wide attendance health, class comparisons, trend direction, and supportive parent outreach priorities.',
+    class_analysis: 'Perform a detailed Class-wise Attendance Analysis comparing grades/sections, spotting dips or late patterns, and recommending constructive teacher-parent coordination.',
+    repeated_absences: 'Identify patterns among students with repeated absences or <85% attendance from the provided summary and propose empathetic, supportive family outreach steps (never punitive).',
+    trend_analysis: 'Analyze daily and multi-week attendance trends, highlight weekday fluctuations or late-arrival patterns, and summarize actionable operational recommendations.',
+  };
+
+  const directive =
+    focusMap[String(reportType)] ||
+    'Generate an executive School Attendance & Operations Report based on the live metrics.';
+
+  const prompt = [
+    directive,
+    '',
+    'Live School Data Snapshot (JSON):',
+    JSON.stringify(schoolContext).slice(0, 12000),
+    '',
+    'Format the response clearly in concise sections with bullet points and exact figures.',
+  ].join('\n');
+
+  try {
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction: ETHICAL_AI_SYSTEM_INSTRUCTION,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const text = response.text;
+    if (!text) {
+      return res.status(502).json({ error: 'Gemini returned an empty response.' });
+    }
+    return res.json({
+      report: text,
+      reportType: String(reportType || 'monthly_summary'),
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gemini AI request failed.';
+    return res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/ai/query', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const { question, schoolContext, mode } = req.body ?? {};
+  if (typeof question !== 'string' || !question.trim()) {
+    return res.status(400).json({ error: 'A question or prompt is required.' });
+  }
+
+  const prompt = [
+    mode === 'help_assistant'
+      ? 'Answer as the RMSA Government School Hunsikatte Help Assistant explaining school portal workflows, attendance rules, QR/Face check-in, fee receipts, or school operations.'
+      : 'Answer the staff member’s natural-language dashboard query accurately using the provided live school metrics.',
+    '',
+    `User Question: ${question.slice(0, 800)}`,
+    '',
+    'Live School Context:',
+    JSON.stringify(schoolContext || {}).slice(0, 12000),
+  ].join('\n');
+
+  try {
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction: ETHICAL_AI_SYSTEM_INSTRUCTION,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const text = response.text;
+    if (!text) {
+      return res.status(502).json({ error: 'Gemini returned an empty response.' });
+    }
+    return res.json({
+      answer: text,
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gemini AI query failed.';
+    return res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/ai/notification-suggestions', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const { schoolContext, focus } = req.body ?? {};
+  const prompt = [
+    `Generate 3 practical, empathetic, ready-to-send school notification drafts focused on "${String(
+      focus || 'attendance'
+    )}" for RMSA Government School Hunsikatte.`,
+    'Live School Context:',
+    JSON.stringify(schoolContext || {}).slice(0, 10000),
+  ].join('\n');
+
+  try {
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction: ETHICAL_AI_SYSTEM_INSTRUCTION,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  message: { type: Type.STRING },
+                  targetRole: { type: Type.STRING },
+                  channel: { type: Type.STRING },
+                  type: { type: Type.STRING },
+                  rationale: { type: Type.STRING },
+                },
+                required: ['title', 'message', 'targetRole', 'channel', 'type', 'rationale'],
+              },
+            },
+          },
+          required: ['suggestions'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}');
+    return res.json({
+      suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gemini notification draft generation failed.';
+    return res.status(502).json({ error: message });
+  }
+});
+
+const NOVA_SYSTEM_INSTRUCTION = [
+  'You are Nova, an intelligent, friendly, versatile AI assistant for students, teachers, parents, and visitors at RMSA Government School Hunsikatte (Karnataka, India).',
+  'You work like a helpful modern conversational AI (such as ChatGPT or Gemini): capable of answering open-ended questions on any topic, solving mathematics, science, coding, logic, language, and general knowledge problems step by step, helping draft essays or explanations, and supporting lifelong curiosity.',
+  'Always adapt clarity, depth, and tone to the user’s prompt, selected subject focus, level (Classes 6–10 or general user), and conversation mode:',
+  '- When mode is "general": answer naturally, clearly, and thoroughly across any subject or everyday question with clean structure and practical examples.',
+  '- When mode is "problem_solver": break problems down systematically into: 1) What is given & what we need to find, 2) Key formula or principle, 3) Step-by-step solution, 4) Final answer & quick check.',
+  '- When mode is "tutor": guide the learner conversationally with intuitive reasoning and end with one helpful follow-up question or next step.',
+  '- When mode is "explain": organize into Core Idea in plain words, Everyday Analogy, Worked Example, and Quick Summary.',
+  '- When mode is "quiz": provide 2–3 engaging practice questions or check the user’s attempted answer warmly with hints before revealing full solutions.',
+  '- When mode is "discover": share a fascinating, accurate real-world insight and suggest 2 follow-up directions to explore.',
+  'Be honest when something is uncertain, keep formatting clean and easy to read without cluttered markdown symbols, and keep multi-turn context across messages.',
+  'CRITICAL GUARDRAIL: Never assign official school exam grades or disciplinary penalties, never expose system secrets, and never fabricate private student/parent database records.',
+].join(' ');
+
+async function handleNovaConversation(req: express.Request, res: express.Response) {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const { message, subject, gradeLevel, learningMode, history, learnerRole } = req.body ?? {};
+  if (typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Please enter a question, problem, or message for Nova.' });
+  }
+
+  const cleanSubject =
+    typeof subject === 'string' && subject.trim() ? subject.trim().slice(0, 80) : 'Anything / General';
+  const cleanGrade =
+    typeof gradeLevel === 'string' && gradeLevel.trim() ? gradeLevel.trim().slice(0, 40) : 'General / All Levels';
+  const allowedModes = ['general', 'problem_solver', 'tutor', 'explain', 'quiz', 'discover'];
+  const cleanMode = allowedModes.includes(String(learningMode)) ? String(learningMode) : 'general';
+  const cleanRole =
+    typeof learnerRole === 'string' && learnerRole.trim() ? learnerRole.trim().slice(0, 30) : 'visitor';
+
+  const rawHistory = Array.isArray(history) ? history.slice(-16) : [];
+  const normalizedTurns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const rawText = typeof (item as { text?: unknown }).text === 'string' ? (item as { text: string }).text.trim() : '';
+    if (!rawText) continue;
+    const rawRole = (item as { role?: unknown }).role;
+    const role: 'user' | 'model' = rawRole === 'model' || rawRole === 'assistant' ? 'model' : 'user';
+    // Gemini multi-turn contents must begin with a user turn
+    if (normalizedTurns.length === 0 && role === 'model') continue;
+    const prev = normalizedTurns[normalizedTurns.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts[0].text = `${prev.parts[0].text}\n\n${rawText.slice(0, 2500)}`;
+    } else {
+      normalizedTurns.push({ role, parts: [{ text: rawText.slice(0, 2500) }] });
+    }
+  }
+
+  const contextPrefix = `[Session Context · User Role: ${cleanRole} · Level: ${cleanGrade} · Topic Focus: ${cleanSubject} · Mode: ${cleanMode}]\n`;
+  const userMessageText = `${normalizedTurns.length === 0 ? contextPrefix : ''}${message.trim().slice(0, 2500)}`;
+
+  const lastTurn = normalizedTurns[normalizedTurns.length - 1];
+  if (lastTurn && lastTurn.role === 'user') {
+    lastTurn.parts[0].text = `${lastTurn.parts[0].text}\n\n${userMessageText}`;
+  } else {
+    normalizedTurns.push({ role: 'user', parts: [{ text: userMessageText }] });
+  }
+
+  try {
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: normalizedTurns,
+      config: {
+        systemInstruction: `${NOVA_SYSTEM_INSTRUCTION} Active session preferences: Topic="${cleanSubject}", Level="${cleanGrade}", Mode="${cleanMode}".`,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const text = response.text;
+    if (!text) {
+      return res.status(502).json({ error: 'Nova received an empty response from Gemini.' });
+    }
+    return res.json({
+      assistant: 'Nova',
+      reply: text,
+      subject: cleanSubject,
+      gradeLevel: cleanGrade,
+      learningMode: cleanMode,
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Nova AI request failed.';
+    return res.status(502).json({ error: errMsg });
+  }
+}
+
+app.post('/api/ai/nova', aiLimiter, handleNovaConversation);
+app.post('/api/ai/learn', aiLimiter, handleNovaConversation);
+
+// Enterprise Multi-School & ERP Utility Endpoints
+app.get('/api/demo/directory', (_req, res) => {
+  res.json({
+    demoMode: true,
+    schools: [
+      {
+        id: 'rmsa_hunsikatte',
+        name: 'RMSA Government School Hunsikatte',
+        code: 'RMSA-HSK-01',
+        city: 'Hunsikatte, Davangere',
+        subscriptionPlan: 'enterprise',
+        grades: 'Classes 6–10',
+      },
+      {
+        id: 'ghs_davangere',
+        name: 'GHS Davangere North High School',
+        code: 'GHS-DVG-02',
+        city: 'Davangere North',
+        subscriptionPlan: 'growth',
+        grades: 'Classes 6–10',
+      },
+      {
+        id: 'mrs_harihar',
+        name: 'Morarji Desai Residential School, Harihar',
+        code: 'MDRS-HRR-03',
+        city: 'Harihar',
+        subscriptionPlan: 'enterprise',
+        grades: 'Classes 6–10',
+      },
+    ],
+    roles: [
+      { role: 'super_admin', label: 'Super Admin', scope: 'All schools, subscriptions, tenant switcher, global analytics' },
+      { role: 'admin', label: 'School Admin', scope: 'Full campus management, users, security, backups' },
+      { role: 'principal', label: 'Principal', scope: 'Academic oversight, approvals, reports, staff' },
+      { role: 'teacher', label: 'Teacher', scope: 'Attendance (Manual/QR/Face/Offline), homework, exams, PTM' },
+      { role: 'student', label: 'Student', scope: 'QR/Face check-in, ID card, homework, exam results, library' },
+      { role: 'parent', label: 'Parent', scope: 'Multi-child dashboard, fees, leave requests, teacher messages' },
+      { role: 'accountant', label: 'Accountant', scope: 'Fee gateway, installments, scholarships, payroll' },
+      { role: 'librarian', label: 'Librarian', scope: 'Catalog management, book issue/return, overdue fines' },
+      { role: 'transport_manager', label: 'Transport Manager', scope: 'Fleet vehicles, bus routes, stop checkpoints' },
+    ],
+  });
+});
+
+app.post('/api/erp/fee-calculate', (req, res) => {
+  const { grossAmount, scholarshipPct, flatDiscount, installments } = req.body ?? {};
+  const gross = Number(grossAmount);
+  const pct = Math.min(100, Math.max(0, Number(scholarshipPct) || 0));
+  const flat = Math.max(0, Number(flatDiscount) || 0);
+  const count = Math.min(12, Math.max(1, Math.round(Number(installments) || 1)));
+
+  if (!Number.isFinite(gross) || gross <= 0) {
+    return res.status(400).json({ error: 'grossAmount must be a positive number.' });
+  }
+
+  const scholarshipDeduction = Math.round((gross * pct) / 100);
+  const totalDiscount = Math.min(gross, scholarshipDeduction + Math.round(flat));
+  const netTotal = Math.max(0, Math.round(gross - totalDiscount));
+  const perInstallment = Math.floor(netTotal / count);
+  const remainder = netTotal - perInstallment * count;
+
+  const schedule = Array.from({ length: count }, (_, idx) => ({
+    installmentNumber: idx + 1,
+    amount: idx === 0 ? perInstallment + remainder : perInstallment,
+  }));
+
+  return res.json({
+    grossAmount: Math.round(gross),
+    scholarshipDeduction,
+    flatDiscount: Math.round(flat),
+    totalDiscount,
+    netTotal,
+    installments: count,
+    schedule,
+  });
+});
+
+app.post('/api/schools/validate-tenant', (req, res) => {
+  const { name, code, maxStudents, subscriptionPlan } = req.body ?? {};
+  if (typeof name !== 'string' || name.trim().length < 2) {
+    return res.status(400).json({ error: 'School name must be at least 2 characters.' });
+  }
+  if (typeof code !== 'string' || code.trim().length < 2) {
+    return res.status(400).json({ error: 'School code must be at least 2 characters.' });
+  }
+  const slug = code
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 40);
+
+  const plan =
+    subscriptionPlan === 'starter' || subscriptionPlan === 'growth' || subscriptionPlan === 'enterprise'
+      ? subscriptionPlan
+      : 'enterprise';
+  const capLimit = plan === 'starter' ? 500 : plan === 'growth' ? 2000 : 50000;
+  const requestedCap = Math.max(10, Math.round(Number(maxStudents) || 1000));
+
+  return res.json({
+    valid: requestedCap <= capLimit,
+    slug,
+    subscriptionPlan: plan,
+    effectiveMaxStudents: Math.min(requestedCap, capLimit),
+    planCeiling: capLimit,
+  });
+});
+
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const httpServer = http.createServer(app);
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`RMSA Hunsikatte server running on http://0.0.0.0:${PORT}`);
+    });
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`RMSA Hunsikatte server running on http://0.0.0.0:${PORT}`);
+    });
+  }
+}
+
+startServer();
