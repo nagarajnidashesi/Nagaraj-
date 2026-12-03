@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck,
   AlertTriangle,
@@ -30,6 +30,7 @@ import { downloadFeeReceiptPdf, downloadReportCardPdf } from '../lib/pdfGenerato
 import { useToast } from '../context/ToastContext';
 
 interface ParentPortalViewProps {
+  schoolName?: string;
   students: Student[];
   attendance: AttendanceRecord[];
   examResults: ExamResult[];
@@ -45,6 +46,7 @@ interface ParentPortalViewProps {
 }
 
 export function ParentPortalView({
+  schoolName = 'RMSA Government School Hunsikatte',
   students,
   attendance,
   examResults,
@@ -68,7 +70,7 @@ export function ParentPortalView({
   const [submitting, setSubmitting] = useState(false);
 
   // Teacher-Parent Messaging & PTM state
-  const [msgRecipientEmail, setMsgRecipientEmail] = useState(teachers[0]?.email || 'kavitha.deshmukh@rmsahunsikatte.edu.in');
+  const [msgRecipientEmail, setMsgRecipientEmail] = useState(teachers[0]?.email || '');
   const [msgSubject, setMsgSubject] = useState('');
   const [msgBody, setMsgBody] = useState('');
   const [ptmDate, setPtmDate] = useState(() => {
@@ -79,6 +81,16 @@ export function ParentPortalView({
   const [ptmSlot, setPtmSlot] = useState('10:30 AM - 11:00 AM');
   const [ptmTeacher, setPtmTeacher] = useState(teachers[0]?.fullName || 'Class Mentor');
   const [ptmMode, setPtmMode] = useState<'in_person' | 'video'>('in_person');
+
+  useEffect(() => {
+    if (teachers.length === 0) return;
+    if (!msgRecipientEmail || !teachers.some((t) => t.email === msgRecipientEmail)) {
+      setMsgRecipientEmail(teachers[0].email || '');
+    }
+    if (!ptmTeacher || ptmTeacher === 'Class Mentor') {
+      setPtmTeacher(teachers[0].fullName || 'Class Mentor');
+    }
+  }, [teachers, msgRecipientEmail, ptmTeacher]);
 
   const activeChild = useMemo(
     () => students.find((s) => s.id === selectedChildId) || students[0],
@@ -175,7 +187,7 @@ export function ParentPortalView({
         <UserCheck className="w-10 h-10 text-indigo-500 mx-auto" />
         <h3 className="font-display text-lg font-bold">No Linked Child Profile Found</h3>
         <p className="text-sm text-slate-500 max-w-md mx-auto">
-          For student privacy, Parent Portal only displays wards whose registered parent email matches your signed-in account. Please ask the RMSA Hunsikatte school office to link your email to your child’s admission record.
+          For student privacy, Parent Portal only displays wards whose registered parent email matches your signed-in account. Please ask the {schoolName} office to link your email to your child’s admission record.
         </p>
       </div>
     );
@@ -310,7 +322,7 @@ export function ParentPortalView({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => downloadFeeReceiptPdf(fee)}
+                      onClick={() => downloadFeeReceiptPdf(fee, schoolName)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 font-semibold"
                     >
                       <FileDown className="w-3.5 h-3.5" />
@@ -347,7 +359,7 @@ export function ParentPortalView({
               </div>
               <button
                 type="button"
-                onClick={() => downloadReportCardPdf(res)}
+                onClick={() => downloadReportCardPdf(res, undefined, schoolName)}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold shrink-0"
               >
                 <FileDown className="w-3.5 h-3.5" />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Wallet,
   Boxes,
@@ -7,6 +7,7 @@ import {
   Download,
   CheckCircle2,
   Plus,
+  Database,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import {
@@ -24,6 +25,8 @@ import {
   saveInventoryItem,
   submitComplaintTicket,
 } from '../lib/erpService';
+import { getActiveTenantSchoolId } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface OperationsErpViewProps {
@@ -53,13 +56,24 @@ export function OperationsErpView({
   const [subTab, setSubTab] = useState<'payroll' | 'inventory' | 'events' | 'complaints'>(
     canManageFinance ? 'payroll' : 'events'
   );
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   // Payroll form
   const [payTeacherId, setPayTeacherId] = useState(teachers[0]?.id || '');
+  const activePayTeacherId = teachers.some((t) => t.id === payTeacherId)
+    ? payTeacherId
+    : teachers[0]?.id || '';
   const [payMonth, setPayMonth] = useState(new Date().toISOString().slice(0, 7));
   const [payBase, setPayBase] = useState('45000');
   const [payAllowances, setPayAllowances] = useState('6000');
   const [payDeductions, setPayDeductions] = useState('1500');
+
+  useEffect(() => {
+    const selected = teachers.find((t) => t.id === activePayTeacherId);
+    if (selected?.salaryAmount) {
+      setPayBase(String(selected.salaryAmount));
+    }
+  }, [activePayTeacherId, teachers]);
 
   // Inventory form
   const [itemName, setItemName] = useState('');
@@ -102,9 +116,25 @@ export function OperationsErpView({
     doc.save(`${rec.slipNo}.pdf`);
   };
 
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'ERP Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo payroll, inventory, event & complaint records.` : 'Demo ERP records already loaded.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed ERP data.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   const handleGeneratePayroll = async (e: React.FormEvent) => {
     e.preventDefault();
-    const tch = teachers.find((t) => t.id === payTeacherId) || teachers[0];
+    const tch = teachers.find((t) => t.id === activePayTeacherId) || teachers[0];
     if (!tch) return;
     const base = Number(payBase) || 0;
     const allow = Number(payAllowances) || 0;
@@ -201,33 +231,46 @@ export function OperationsErpView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-2">
-        {[
-          { id: 'payroll', label: 'Payroll & Salary Slips', icon: Wallet, show: canManageFinance },
-          { id: 'inventory', label: 'Inventory & Lab Stock', icon: Boxes, show: canManageCampus },
-          { id: 'events', label: 'School Events Calendar', icon: CalendarDays, show: true },
-          { id: 'complaints', label: 'Grievance & Helpdesk', icon: MessageSquareWarning, show: true },
-        ]
-          .filter((t) => t.show)
-          .map((t) => {
-            const Icon = t.icon;
-            const active = subTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id as typeof subTab)}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-indigo-600 text-white'
-                    : 'border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {t.label}
-              </button>
-            );
-          })}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'payroll', label: 'Payroll & Salary Slips', icon: Wallet, show: canManageFinance },
+            { id: 'inventory', label: 'Inventory & Lab Stock', icon: Boxes, show: canManageCampus },
+            { id: 'events', label: 'School Events Calendar', icon: CalendarDays, show: true },
+            { id: 'complaints', label: 'Grievance & Helpdesk', icon: MessageSquareWarning, show: true },
+          ]
+            .filter((t) => t.show)
+            .map((t) => {
+              const Icon = t.icon;
+              const active = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id as typeof subTab)}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-indigo-600 text-white'
+                      : 'border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {t.label}
+                </button>
+              );
+            })}
+        </div>
+        {(canManageFinance || canManageCampus) && (
+          <button
+            type="button"
+            disabled={seedingDemo}
+            onClick={handleLoadDemo}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {seedingDemo ? 'Loading...' : 'Load Demo ERP Data'}
+          </button>
+        )}
       </div>
 
       {subTab === 'payroll' && canManageFinance && (
@@ -238,7 +281,7 @@ export function OperationsErpView({
           >
             <h3 className="font-display text-base font-bold">Generate Monthly Payslip</h3>
             <select
-              value={payTeacherId}
+              value={activePayTeacherId}
               onChange={(e) => {
                 setPayTeacherId(e.target.value);
                 const t = teachers.find((x) => x.id === e.target.value);
@@ -303,6 +346,11 @@ export function OperationsErpView({
                   <tr key={rec.id}>
                     <td className="py-2.5 pr-3 font-medium">
                       {rec.teacherName} <span className="text-slate-400">({rec.employeeCode})</span>
+                      {rec.isDemo && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 pr-3 font-mono">{rec.month}</td>
                     <td className="py-2.5 pr-3 font-mono font-semibold">₹{rec.netPay.toLocaleString('en-IN')}</td>
@@ -383,7 +431,14 @@ export function OperationsErpView({
             {inventoryItems.map((inv) => (
               <div key={inv.id} className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="uppercase font-mono text-indigo-400">{inv.category}</span>
+                  <span className="uppercase font-mono text-indigo-400 flex items-center gap-1.5">
+                    {inv.category}
+                    {inv.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                        DEMO
+                      </span>
+                    )}
+                  </span>
                   <span
                     className={`font-semibold ${
                       inv.status === 'out_of_stock'
@@ -458,7 +513,14 @@ export function OperationsErpView({
             {schoolEvents.map((ev) => (
               <div key={ev.id} className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs font-mono text-indigo-400">
-                  <span className="uppercase">{ev.category}</span>
+                  <span className="uppercase flex items-center gap-1.5">
+                    {ev.category}
+                    {ev.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                        DEMO
+                      </span>
+                    )}
+                  </span>
                   <span>{ev.eventDate}</span>
                 </div>
                 <h4 className="font-display text-base font-bold">{ev.title}</h4>
@@ -515,8 +577,13 @@ export function OperationsErpView({
             {complaints.map((c) => (
               <div key={c.id} className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] uppercase text-indigo-400">
+                  <span className="font-mono text-[11px] uppercase text-indigo-400 flex items-center gap-1.5">
                     {c.category} · {c.priority}
+                    {c.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                        DEMO
+                      </span>
+                    )}
                   </span>
                   <span
                     className={`text-xs font-semibold capitalize ${

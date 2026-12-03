@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Award,
   X,
+  Database,
 } from 'lucide-react';
 import { HomeworkItem, HomeworkSubmission, SchoolClass, Student } from '../types';
 import {
@@ -15,6 +16,8 @@ import {
   gradeHomeworkSubmission,
   submitHomeworkWork,
 } from '../lib/erpService';
+import { getActiveTenantSchoolId } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface HomeworkViewProps {
@@ -61,14 +64,36 @@ export function HomeworkView({
   const [gradeScore, setGradeScore] = useState('20');
   const [gradeFeedback, setGradeFeedback] = useState('');
   const [busy, setBusy] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const activeFormClassId = classes.some((c) => c.id === classId) ? classId : classes[0]?.id || '';
+  const activeSubmitStudentId = students.some((s) => s.id === selectedStudentId)
+    ? selectedStudentId
+    : students[0]?.id || '';
 
   const visibleHomework = useMemo(() => {
     return homework.filter((hw) => classFilter === 'all' || hw.classId === classFilter);
   }, [homework, classFilter]);
 
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'Homework Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo homework & campus records.` : 'Demo homework data already present.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed demo homework.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cls = classes.find((c) => c.id === classId) || classes[0];
+    const cls = classes.find((c) => c.id === activeFormClassId) || classes[0];
     setBusy(true);
     try {
       await createHomeworkItem(
@@ -100,7 +125,7 @@ export function HomeworkView({
   const handleStudentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!submitTarget) return;
-    const stu = students.find((s) => s.id === selectedStudentId) || students[0];
+    const stu = students.find((s) => s.id === activeSubmitStudentId) || students[0];
     if (!stu) {
       showToast('No Student Profile', 'Link a student record before submitting.', 'error');
       return;
@@ -171,14 +196,25 @@ export function HomeworkView({
           </select>
 
           {canAssign && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-            >
-              <Plus className="w-4 h-4" />
-              Assign Homework
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={handleLoadDemo}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Loading...' : 'Load Demo Homework'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              >
+                <Plus className="w-4 h-4" />
+                Assign Homework
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -195,9 +231,16 @@ export function HomeworkView({
               <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
-                      {hw.className} {hw.sectionName ? `· Sec ${hw.sectionName}` : ''} · {hw.subjectName}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
+                        {hw.className} {hw.sectionName ? `· Sec ${hw.sectionName}` : ''} · {hw.subjectName}
+                      </p>
+                      {hw.isDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
+                        </span>
+                      )}
+                    </div>
                     <h3 className="font-display text-base font-bold text-slate-900 dark:text-white mt-0.5">
                       {hw.title}
                     </h3>
@@ -312,7 +355,7 @@ export function HomeworkView({
               <div>
                 <label className="text-xs text-slate-500">Class</label>
                 <select
-                  value={classId}
+                  value={activeFormClassId}
                   onChange={(e) => setClassId(e.target.value)}
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0f1322] text-sm"
                 >
@@ -418,7 +461,7 @@ export function HomeworkView({
               <div>
                 <label className="text-xs text-slate-500">Student</label>
                 <select
-                  value={selectedStudentId}
+                  value={activeSubmitStudentId}
                   onChange={(e) => setSelectedStudentId(e.target.value)}
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0f1322] text-sm"
                 >

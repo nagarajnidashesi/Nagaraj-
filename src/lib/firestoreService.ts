@@ -87,7 +87,9 @@ export async function createOrUpdateStudent(
       classId: student.classId,
       className: student.className.trim().slice(0, 60),
       sectionName: student.sectionName.trim().slice(0, 30),
-      ...(student.rollNumber ? { rollNumber: Number(student.rollNumber) } : {}),
+      ...(student.rollNumber
+        ? { rollNumber: Math.min(999, Math.max(1, Math.round(Number(student.rollNumber)))) }
+        : {}),
       ...(student.gender ? { gender: student.gender } : {}),
       ...(student.dob ? { dob: student.dob.slice(0, 20) } : {}),
       parentName: student.parentName.trim().slice(0, 120),
@@ -97,6 +99,16 @@ export async function createOrUpdateStudent(
       ...(student.address ? { address: student.address.trim().slice(0, 240) } : {}),
       photoUrl: (student.photoUrl || '/src/assets/images/hero_school_student_1796043646258.jpg').slice(0, 500),
       status: student.status || 'active',
+      ...(student.transferStatus ? { transferStatus: student.transferStatus } : {}),
+      ...(student.transportRouteId ? { transportRouteId: student.transportRouteId.slice(0, 128) } : {}),
+      ...(student.scholarshipPct !== undefined
+        ? { scholarshipPct: Math.min(100, Math.max(0, Number(student.scholarshipPct))) }
+        : {}),
+      ...(student.discountAmount !== undefined
+        ? { discountAmount: Math.max(0, Number(student.discountAmount)) }
+        : {}),
+      ...(student.userId ? { userId: student.userId.slice(0, 128) } : {}),
+      ...(student.parentUserId ? { parentUserId: student.parentUserId.slice(0, 128) } : {}),
       feeTotal: Number(student.feeTotal ?? 2000),
       feePaid: Number(student.feePaid ?? 0),
       updatedAt: serverTimestamp(),
@@ -200,6 +212,14 @@ export async function importStudentsBatch(
       parentPhone: row.parentPhone.slice(0, 30),
       ...(row.parentEmail ? { parentEmail: row.parentEmail.slice(0, 160) } : {}),
       ...(row.studentEmail ? { studentEmail: row.studentEmail.slice(0, 160) } : {}),
+      ...(row.transportRouteId ? { transportRouteId: row.transportRouteId.slice(0, 128) } : {}),
+      ...(row.scholarshipPct !== undefined
+        ? { scholarshipPct: Math.min(100, Math.max(0, Number(row.scholarshipPct))) }
+        : {}),
+      ...(row.discountAmount !== undefined
+        ? { discountAmount: Math.max(0, Number(row.discountAmount)) }
+        : {}),
+      transferStatus: row.transferStatus || 'enrolled',
       photoUrl: '/src/assets/images/hero_school_student_1796043646258.jpg',
       status: 'active',
       feeTotal,
@@ -253,8 +273,14 @@ export async function createOrUpdateTeacher(
       employeeCode: teacher.employeeCode.trim().slice(0, 40),
       fullName: teacher.fullName.trim().slice(0, 120),
       email: teacher.email.trim().slice(0, 160),
+      ...(teacher.userId ? { userId: teacher.userId.slice(0, 128) } : {}),
       ...(teacher.phone ? { phone: teacher.phone.trim().slice(0, 30) } : {}),
       ...(teacher.qualification ? { qualification: teacher.qualification.trim().slice(0, 120) } : {}),
+      ...(teacher.designation ? { designation: teacher.designation.trim().slice(0, 80) } : {}),
+      ...(teacher.joiningDate ? { joiningDate: teacher.joiningDate.trim().slice(0, 20) } : {}),
+      ...(teacher.salaryAmount !== undefined && Number.isFinite(Number(teacher.salaryAmount))
+        ? { salaryAmount: Math.max(0, Number(teacher.salaryAmount)) }
+        : {}),
       subjects: (teacher.subjects || []).slice(0, 10),
       assignedClasses: (teacher.assignedClasses || []).slice(0, 10),
       attendanceStatus: teacher.attendanceStatus || 'present',
@@ -291,30 +317,231 @@ export async function createOrUpdateTeacher(
   }
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export async function recordTeacherAttendanceEntry(params: {
+  teacher: Pick<Teacher, 'id' | 'fullName' | 'employeeCode' | 'schoolId'>;
+  date: string;
+  status: 'present' | 'absent' | 'on_leave';
+  remarks?: string;
+  actor: { uid: string; name: string; role: string };
+}) {
+  const safeTeacherId = params.teacher.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeDate = params.date.slice(0, 10);
+  const recordId = `tat_${safeDate}_${safeTeacherId}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `teacherAttendance/${recordId}`;
+  const schoolId = params.teacher.schoolId || activeTenantSchoolId;
+
+  try {
+    const existing = await getDoc(doc(db, 'teacherAttendance', recordId));
+    const payload = {
+      schoolId,
+      date: safeDate,
+      teacherId: params.teacher.id,
+      teacherName: params.teacher.fullName.slice(0, 120),
+      employeeCode: (params.teacher.employeeCode || 'TCH-01').slice(0, 40),
+      status: params.status,
+      ...(params.remarks ? { remarks: params.remarks.trim().slice(0, 240) } : {}),
+      markedByUid: params.actor.uid,
+      markedByName: params.actor.name.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'teacherAttendance', recordId), payload);
+    } else {
+      await setDoc(doc(db, 'teacherAttendance', recordId), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (safeDate === getLocalTodayIso()) {
+      await updateDoc(doc(db, 'teachers', params.teacher.id), {
+        attendanceStatus: params.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await logActivity({
+      actorUid: params.actor.uid,
+      actorName: params.actor.name,
+      actorRole: params.actor.role,
+      action: `Marked Faculty ${params.status.replace('_', ' ')} (${safeDate})`,
+      target: params.teacher.fullName,
+      category: 'teacher',
+    });
+    return recordId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveTeacherAttendanceBatch(params: {
+  date: string;
+  entries: Array<{
+    teacher: Pick<Teacher, 'id' | 'fullName' | 'employeeCode' | 'schoolId'> & { userId?: string };
+    status: 'present' | 'absent' | 'on_leave';
+    remarks?: string;
+  }>;
+  actor: { uid: string; name: string; role: string };
+}) {
+  const safeDate = params.date.slice(0, 10);
+  const isToday = safeDate === getLocalTodayIso();
+  const isAdminActor =
+    params.actor.role === 'super_admin' ||
+    params.actor.role === 'admin' ||
+    params.actor.role === 'principal';
+
+  try {
+    const existingDocs = await Promise.all(
+      params.entries.map((item) => {
+        const recordId = `tat_${safeDate}_${item.teacher.id}`.replace(/[^a-zA-Z0-9_-]/g, '');
+        return getDoc(doc(db, 'teacherAttendance', recordId));
+      })
+    );
+
+    const batch = writeBatch(db);
+    params.entries.forEach((item, idx) => {
+      const recordId = `tat_${safeDate}_${item.teacher.id}`.replace(/[^a-zA-Z0-9_-]/g, '');
+      const ref = doc(db, 'teacherAttendance', recordId);
+      const base = {
+        schoolId: item.teacher.schoolId || activeTenantSchoolId,
+        date: safeDate,
+        teacherId: item.teacher.id,
+        teacherName: item.teacher.fullName.slice(0, 120),
+        employeeCode: (item.teacher.employeeCode || 'TCH-01').slice(0, 40),
+        status: item.status,
+        ...(item.remarks ? { remarks: item.remarks.trim().slice(0, 240) } : {}),
+        markedByUid: params.actor.uid,
+        markedByName: params.actor.name.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      };
+      if (existingDocs[idx]?.exists()) {
+        batch.update(ref, base);
+      } else {
+        batch.set(ref, { ...base, createdAt: serverTimestamp() });
+      }
+    });
+
+    await batch.commit();
+
+    if (isToday) {
+      const teacherUpdates = params.entries.filter(
+        (item) => isAdminActor || item.teacher.userId === params.actor.uid
+      );
+      if (teacherUpdates.length > 0) {
+        const tchBatch = writeBatch(db);
+        for (const item of teacherUpdates) {
+          tchBatch.update(doc(db, 'teachers', item.teacher.id), {
+            attendanceStatus: item.status,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await tchBatch.commit().catch(() => {
+          // teacher card status sync is secondary to teacherAttendance log
+        });
+      }
+    }
+
+    await logActivity({
+      actorUid: params.actor.uid,
+      actorName: params.actor.name,
+      actorRole: params.actor.role,
+      action: `Saved Faculty Attendance Roll (${safeDate})`,
+      target: `${params.entries.length} faculty members`,
+      category: 'teacher',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'teacherAttendance');
+  }
+}
+
 export async function updateTeacherAttendanceStatus(
   teacherId: string,
   teacherName: string,
   attendanceStatus: 'present' | 'absent' | 'on_leave',
-  actor?: { uid: string; name: string; role: string }
+  actor?: { uid: string; name: string; role: string },
+  options?: { employeeCode?: string; schoolId?: string; date?: string; remarks?: string }
 ) {
-  const path = `teachers/${teacherId}`;
+  const targetDate = (options?.date || getLocalTodayIso()).slice(0, 10);
+  const isToday = targetDate === getLocalTodayIso();
+  const recordId = `tat_${targetDate}_${teacherId}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  let errorPath = `teacherAttendance/${recordId}`;
+  let errorOp = OperationType.WRITE;
+
   try {
-    await updateDoc(doc(db, 'teachers', teacherId), {
-      attendanceStatus,
-      updatedAt: serverTimestamp(),
-    });
+    let employeeCode = options?.employeeCode || '';
+    let schoolId = options?.schoolId || activeTenantSchoolId;
+    let teacherOwnerUid = '';
+
+    const tSnap = await getDoc(doc(db, 'teachers', teacherId)).catch(() => null);
+    if (tSnap?.exists()) {
+      const td = tSnap.data() as Teacher & { userId?: string };
+      employeeCode = employeeCode || td.employeeCode || 'TCH-01';
+      schoolId = td.schoolId || schoolId;
+      teacherOwnerUid = td.userId || '';
+    }
+
+    if (actor) {
+      errorPath = `teacherAttendance/${recordId}`;
+      errorOp = OperationType.WRITE;
+      const existingAtt = await getDoc(doc(db, 'teacherAttendance', recordId));
+      const attPayload = {
+        schoolId,
+        date: targetDate,
+        teacherId,
+        teacherName: teacherName.slice(0, 120),
+        employeeCode: (employeeCode || 'TCH-01').slice(0, 40),
+        status: attendanceStatus,
+        ...(options?.remarks ? { remarks: options.remarks.trim().slice(0, 240) } : {}),
+        markedByUid: actor.uid,
+        markedByName: actor.name.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      };
+      if (existingAtt.exists()) {
+        await updateDoc(doc(db, 'teacherAttendance', recordId), attPayload);
+      } else {
+        await setDoc(doc(db, 'teacherAttendance', recordId), {
+          ...attPayload,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const isAdminActor =
+      actor?.role === 'super_admin' ||
+      actor?.role === 'admin' ||
+      actor?.role === 'principal';
+    if (isToday && (!actor || isAdminActor || (teacherOwnerUid && teacherOwnerUid === actor.uid))) {
+      try {
+        await updateDoc(doc(db, 'teachers', teacherId), {
+          attendanceStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Primary teacherAttendance log succeeded; ignore secondary teacher doc sync if unauthorized
+      }
+    }
+
     if (actor) {
       await logActivity({
         actorUid: actor.uid,
         actorName: actor.name,
         actorRole: actor.role,
         action: `Marked Faculty ${attendanceStatus.replace('_', ' ')}`,
-        target: teacherName,
+        target: `${teacherName} (${targetDate})`,
         category: 'teacher',
       });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, errorOp, errorPath);
   }
 }
 
@@ -409,6 +636,28 @@ export async function saveClassRecord(
   }
 }
 
+export async function deleteClassRecord(
+  classId: string,
+  className: string,
+  actor?: { uid: string; name: string; role: string }
+) {
+  try {
+    await deleteDoc(doc(db, 'classes', classId));
+    if (actor) {
+      await logActivity({
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'Deleted Academic Class',
+        target: className,
+        category: 'class',
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `classes/${classId}`);
+  }
+}
+
 export async function saveSectionRecord(sec: Omit<SectionItem, 'id' | 'schoolId'>) {
   const id = makeSafeId('sec');
   try {
@@ -429,7 +678,32 @@ export async function saveSectionRecord(sec: Omit<SectionItem, 'id' | 'schoolId'
   }
 }
 
-export async function saveSubjectRecord(sub: Omit<SubjectItem, 'id' | 'schoolId'>) {
+export async function deleteSectionRecord(
+  sectionId: string,
+  label: string,
+  actor?: { uid: string; name: string; role: string }
+) {
+  try {
+    await deleteDoc(doc(db, 'sections', sectionId));
+    if (actor) {
+      await logActivity({
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'Deleted Class Section',
+        target: label,
+        category: 'class',
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `sections/${sectionId}`);
+  }
+}
+
+export async function saveSubjectRecord(
+  sub: Omit<SubjectItem, 'id' | 'schoolId'>,
+  actor?: { uid: string; name: string; role: string }
+) {
   const id = makeSafeId('sub');
   try {
     await setDoc(doc(db, 'subjects', id), {
@@ -444,9 +718,73 @@ export async function saveSubjectRecord(sub: Omit<SubjectItem, 'id' | 'schoolId'
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (actor) {
+      await logActivity({
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'Added Subject',
+        target: `${sub.name.trim()} (${sub.code.trim()}) · ${sub.className}`,
+        category: 'class',
+      });
+    }
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `subjects/${id}`);
+  }
+}
+
+export async function updateSubjectRecord(
+  subjectId: string,
+  sub: Omit<SubjectItem, 'id' | 'schoolId'>,
+  actor?: { uid: string; name: string; role: string }
+) {
+  try {
+    await updateDoc(doc(db, 'subjects', subjectId), {
+      schoolId: activeTenantSchoolId,
+      classId: sub.classId,
+      className: sub.className,
+      name: sub.name.trim().slice(0, 80),
+      code: sub.code.trim().slice(0, 30),
+      ...(sub.teacherId ? { teacherId: sub.teacherId } : {}),
+      ...(sub.teacherName ? { teacherName: sub.teacherName.slice(0, 120) } : {}),
+      weeklyHours: Number(sub.weeklyHours ?? 5),
+      updatedAt: serverTimestamp(),
+    });
+    if (actor) {
+      await logActivity({
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'Updated Subject Details',
+        target: `${sub.name.trim()} (${sub.code.trim()}) · ${sub.className}`,
+        category: 'class',
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `subjects/${subjectId}`);
+  }
+}
+
+export async function deleteSubjectRecord(
+  subjectId: string,
+  subjectLabel: string,
+  actor?: { uid: string; name: string; role: string }
+) {
+  try {
+    await deleteDoc(doc(db, 'subjects', subjectId));
+    if (actor) {
+      await logActivity({
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'Deleted Subject',
+        target: subjectLabel,
+        category: 'class',
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `subjects/${subjectId}`);
   }
 }
 
@@ -641,7 +979,7 @@ export async function verifyAndMarkQrAttendance(params: {
   try {
     parsed = JSON.parse(params.qrRaw);
   } catch {
-    throw new Error('Scanned QR code is not a valid RMSA Attendance payload.');
+    throw new Error('Scanned QR code is not a valid Attendify Attendance payload.');
   }
 
   // Verify HMAC signature & expiry on Express backend
@@ -1050,7 +1388,8 @@ export async function reviewLeaveRequest(params: {
         const dates = enumerateDateStrings(params.leave.fromDate, params.leave.toDate);
         for (const d of dates) {
           const attId = `att_${d}_${params.leave.studentId}`.replace(/[^a-zA-Z0-9_-]/g, '');
-          batch.set(doc(db, 'attendance', attId), {
+          const existingAtt = await getDoc(doc(db, 'attendance', attId));
+          const attBase = {
             schoolId: activeTenantSchoolId,
             date: d,
             studentId: params.leave.studentId,
@@ -1068,9 +1407,16 @@ export async function reviewLeaveRequest(params: {
             ...(params.leave.studentEmail ? { studentEmail: params.leave.studentEmail } : {}),
             ...(params.student?.userId ? { userId: params.student.userId } : {}),
             remarks: `Approved ${params.leave.leaveType} leave`,
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existingAtt.exists()) {
+            batch.update(doc(db, 'attendance', attId), attBase);
+          } else {
+            batch.set(doc(db, 'attendance', attId), {
+              ...attBase,
+              createdAt: serverTimestamp(),
+            });
+          }
         }
       }
       if (params.leave.teacherId) {
@@ -1078,6 +1424,35 @@ export async function reviewLeaveRequest(params: {
           attendanceStatus: 'on_leave',
           updatedAt: serverTimestamp(),
         });
+        const teacherDoc = await getDoc(doc(db, 'teachers', params.leave.teacherId));
+        const empCode = teacherDoc.exists()
+          ? (teacherDoc.data() as Teacher).employeeCode || 'TCH-01'
+          : 'TCH-01';
+        const teacherDates = enumerateDateStrings(params.leave.fromDate, params.leave.toDate);
+        for (const d of teacherDates) {
+          const tatId = `tat_${d}_${params.leave.teacherId}`.replace(/[^a-zA-Z0-9_-]/g, '');
+          const existingTat = await getDoc(doc(db, 'teacherAttendance', tatId));
+          const tatBase = {
+            schoolId: activeTenantSchoolId,
+            date: d,
+            teacherId: params.leave.teacherId,
+            teacherName: params.leave.applicantName.slice(0, 120),
+            employeeCode: empCode.slice(0, 40),
+            status: 'on_leave',
+            remarks: `Approved ${params.leave.leaveType} leave`,
+            markedByUid: params.actor.uid,
+            markedByName: params.actor.name.slice(0, 120),
+            updatedAt: serverTimestamp(),
+          };
+          if (existingTat.exists()) {
+            batch.update(doc(db, 'teacherAttendance', tatId), tatBase);
+          } else {
+            batch.set(doc(db, 'teacherAttendance', tatId), {
+              ...tatBase,
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
       }
     }
 
@@ -1276,9 +1651,11 @@ export async function completeFeePayment(params: {
   webhookStatus?: string;
   webhookVerifiedAt?: string;
   paidAt: string;
+  schoolName?: string;
   actor: { uid: string; name: string; role: string };
 }) {
   const newPaid = Math.min(params.fee.amount, params.fee.paidAmount + params.payAmount);
+  const deltaPaid = Math.max(0, newPaid - params.fee.paidAmount);
   const newStatus = newPaid >= params.fee.amount ? 'paid' : 'partial';
 
   try {
@@ -1295,8 +1672,11 @@ export async function completeFeePayment(params: {
       updatedAt: serverTimestamp(),
     });
 
-    await updateDoc(doc(db, 'students', params.fee.studentId), {
-      feePaid: newPaid,
+    const studentRef = doc(db, 'students', params.fee.studentId);
+    const studentSnap = await getDoc(studentRef).catch(() => null);
+    const currentStudentPaid = studentSnap?.exists() ? Number(studentSnap.data().feePaid || 0) : 0;
+    await updateDoc(studentRef, {
+      feePaid: Math.max(0, currentStudentPaid + deltaPaid),
       updatedAt: serverTimestamp(),
     });
 
@@ -1307,6 +1687,7 @@ export async function completeFeePayment(params: {
       channel: 'email',
       targetRole: 'parent',
       ...(params.fee.parentEmail ? { targetEmail: params.fee.parentEmail } : {}),
+      schoolName: params.schoolName,
       createdByUid: params.actor.uid,
     });
 
@@ -1448,6 +1829,7 @@ export async function dispatchNotification(params: {
   channel: 'in_app' | 'sms' | 'email' | 'whatsapp' | 'push';
   targetRole: 'all' | UserRole;
   targetEmail?: string;
+  schoolName?: string;
   createdByUid: string;
 }) {
   const id = makeSafeId('ntf');
@@ -1469,7 +1851,7 @@ export async function dispatchNotification(params: {
       'Notification' in window &&
       Notification.permission === 'granted'
     ) {
-      new Notification(`RMSA Hunsikatte · ${params.title}`, {
+      new Notification(`${params.schoolName || 'Attendify AI'} · ${params.title}`, {
         body: params.message,
       });
     }
@@ -1624,20 +2006,26 @@ export async function updateTeacherPermissions(
   }
 }
 
-export async function exportAndRecordDatabaseBackup(actor: {
-  uid: string;
-  name: string;
-  role: string;
-}) {
+export async function exportAndRecordDatabaseBackup(
+  actor: {
+    uid: string;
+    name: string;
+    role: string;
+  },
+  schoolName?: string
+) {
   const collectionsToBackup = [
     'classes',
     'sections',
     'subjects',
     'teachers',
+    'teacherAttendance',
     'students',
     'parents',
     'enrollments',
     'attendance',
+    'qrSessions',
+    'faceTemplates',
     'circulars',
     'leaves',
     'timetables',
@@ -1647,23 +2035,49 @@ export async function exportAndRecordDatabaseBackup(actor: {
     'examResults',
     'notifications',
     'settings',
+    'homework',
+    'homeworkSubmissions',
+    'messages',
+    'ptmMeetings',
+    'libraryBooks',
+    'bookTransactions',
+    'transportVehicles',
+    'transportRoutes',
+    'payrollRecords',
+    'inventoryItems',
+    'schoolEvents',
+    'complaints',
+    'activities',
   ];
 
   const snapshotData: Record<string, unknown[]> = {};
   let totalRecords = 0;
 
   for (const col of collectionsToBackup) {
-    const q = query(collection(db, col), where('schoolId', '==', activeTenantSchoolId));
-    const snap = await getDocs(q);
-    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    snapshotData[col] = docs;
-    totalRecords += docs.length;
+    try {
+      const q = query(collection(db, col), where('schoolId', '==', activeTenantSchoolId));
+      const snap = await getDocs(q);
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      snapshotData[col] = docs;
+      totalRecords += docs.length;
+    } catch {
+      snapshotData[col] = [];
+    }
   }
+
+  const settingsSchoolName =
+    (snapshotData.settings?.[0] as { schoolName?: string } | undefined)?.schoolName;
+  const resolvedSchoolName =
+    schoolName ||
+    settingsSchoolName ||
+    (activeTenantSchoolId === 'rmsa_hunsikatte'
+      ? 'RMSA Government School Hunsikatte'
+      : activeTenantSchoolId);
 
   const exportedAt = new Date().toISOString();
   const payload = {
     schoolId: activeTenantSchoolId,
-    schoolName: 'RMSA Government School Hunsikatte',
+    schoolName: resolvedSchoolName,
     databaseEngine: 'Cloud Firestore',
     exportedAt,
     exportedBy: actor.name,

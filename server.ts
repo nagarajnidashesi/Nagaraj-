@@ -6,6 +6,7 @@ import { writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import mammoth from 'mammoth';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 dotenv.config();
@@ -128,13 +129,13 @@ interface LockoutEntry {
 const lockoutTracker = new Map<string, LockoutEntry>();
 
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '5mb' }));
 
 // Security Headers
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self)');
   next();
 });
 
@@ -883,6 +884,520 @@ async function handleNovaConversation(req: express.Request, res: express.Respons
 
 app.post('/api/ai/nova', aiLimiter, handleNovaConversation);
 app.post('/api/ai/learn', aiLimiter, handleNovaConversation);
+
+// --- NEXA AI: Multilingual Catalog, File/Document Parser, Streaming Chat & 12 AI Tools ---
+
+const NEXA_LANGUAGES = [
+  { code: 'auto', name: 'Auto-Detect (Match User)', nativeName: 'Auto', speechLocale: 'en-IN' },
+  { code: 'en', name: 'English', nativeName: 'English', speechLocale: 'en-IN' },
+  { code: 'kn', name: 'Kannada', nativeName: 'ಕನ್ನಡ', speechLocale: 'kn-IN' },
+  { code: 'hi', name: 'Hindi', nativeName: 'हिन्दी', speechLocale: 'hi-IN' },
+  { code: 'te', name: 'Telugu', nativeName: 'తెలుగు', speechLocale: 'te-IN' },
+  { code: 'ta', name: 'Tamil', nativeName: 'தமிழ்', speechLocale: 'ta-IN' },
+  { code: 'ml', name: 'Malayalam', nativeName: 'മലയാളം', speechLocale: 'ml-IN' },
+  { code: 'mr', name: 'Marathi', nativeName: 'मराठी', speechLocale: 'mr-IN' },
+  { code: 'bn', name: 'Bengali', nativeName: 'বাংলা', speechLocale: 'bn-IN' },
+  { code: 'gu', name: 'Gujarati', nativeName: 'ગુજરાતી', speechLocale: 'gu-IN' },
+  { code: 'pa', name: 'Punjabi', nativeName: 'ਪੰਜਾਬੀ', speechLocale: 'pa-IN' },
+  { code: 'ur', name: 'Urdu', nativeName: 'اردو', speechLocale: 'ur-PK' },
+  { code: 'sa', name: 'Sanskrit', nativeName: 'संस्कृतम्', speechLocale: 'sa-IN' },
+  { code: 'es', name: 'Spanish', nativeName: 'Español', speechLocale: 'es-ES' },
+  { code: 'fr', name: 'French', nativeName: 'Français', speechLocale: 'fr-FR' },
+  { code: 'de', name: 'German', nativeName: 'Deutsch', speechLocale: 'de-DE' },
+  { code: 'ar', name: 'Arabic', nativeName: 'العربية', speechLocale: 'ar-SA' },
+  { code: 'zh', name: 'Chinese', nativeName: '中文', speechLocale: 'zh-CN' },
+  { code: 'ja', name: 'Japanese', nativeName: '日本語', speechLocale: 'ja-JP' },
+  { code: 'ko', name: 'Korean', nativeName: '한국어', speechLocale: 'ko-KR' },
+  { code: 'pt', name: 'Portuguese', nativeName: 'Português', speechLocale: 'pt-BR' },
+  { code: 'ru', name: 'Russian', nativeName: 'Русский', speechLocale: 'ru-RU' },
+];
+
+app.get('/api/nexa/catalog', (_req, res) => {
+  res.json({
+    platform: 'NEXA AI — Personal AI Assistant & Smart School Learning Platform',
+    languages: NEXA_LANGUAGES,
+    boards: [
+      { id: 'karnataka_state', label: 'Karnataka State Board (DSERT)' },
+      { id: 'cbse', label: 'CBSE Curriculum' },
+      { id: 'custom', label: 'Custom School Curriculum' },
+    ],
+    classes: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+  });
+});
+
+app.post('/api/ai/parse-file', createRateLimiter(30, 60_000, 'nexa_parse'), async (req, res) => {
+  try {
+    const { fileName, mimeType, dataUrl } = req.body ?? {};
+    if (typeof fileName !== 'string' || typeof dataUrl !== 'string') {
+      return res.status(400).json({ error: 'fileName and base64 dataUrl are required.' });
+    }
+    const cleanName = path.basename(fileName).slice(0, 140) || 'document';
+    const match = /^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
+    if (!match) {
+      return res.status(400).json({ error: 'Invalid base64 file payload.' });
+    }
+    const resolvedMime = (typeof mimeType === 'string' && mimeType.trim() ? mimeType : match[1]).toLowerCase();
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+
+    if (buffer.length === 0 || buffer.length > 3.5 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File must be between 1 byte and 3.5 MB.' });
+    }
+
+    // Plain text / CSV / Markdown
+    if (
+      resolvedMime.startsWith('text/') ||
+      /\.(txt|csv|md|json|log)$/i.test(cleanName)
+    ) {
+      const text = buffer.toString('utf8').replace(/\u0000/g, '').slice(0, 30000);
+      return res.json({
+        kind: 'text',
+        fileName: cleanName,
+        mimeType: resolvedMime || 'text/plain',
+        byteLength: buffer.length,
+        extractedText: text,
+        lineCount: text.split(/\r?\n/).length,
+      });
+    }
+
+    // DOCX via mammoth
+    if (
+      resolvedMime.includes('wordprocessingml') ||
+      resolvedMime.includes('msword') ||
+      cleanName.toLowerCase().endsWith('.docx')
+    ) {
+      const result = await mammoth.extractRawText({ buffer });
+      const text = (result.value || '').trim().slice(0, 30000);
+      if (!text) {
+        return res.status(400).json({ error: 'No readable text found inside the DOCX file.' });
+      }
+      return res.json({
+        kind: 'text',
+        fileName: cleanName,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        byteLength: buffer.length,
+        extractedText: text,
+        lineCount: text.split(/\r?\n/).length,
+      });
+    }
+
+    // PDF or Image -> validate magic bytes for Gemini multimodal inlineData
+    const isPdf = resolvedMime === 'application/pdf' || cleanName.toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      if (buffer.subarray(0, 4).toString('ascii') !== '%PDF') {
+        return res.status(400).json({ error: 'Invalid PDF file signature.' });
+      }
+      return res.json({
+        kind: 'multimodal',
+        fileName: cleanName,
+        mimeType: 'application/pdf',
+        byteLength: buffer.length,
+        base64Data: buffer.toString('base64'),
+      });
+    }
+
+    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isWebp =
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+    if (!isPng && !isJpeg && !isWebp) {
+      return res.status(400).json({
+        error: 'Unsupported file format. Upload PDF, DOCX, TXT, CSV, PNG, JPG, or WEBP.',
+      });
+    }
+
+    return res.json({
+      kind: 'multimodal',
+      fileName: cleanName,
+      mimeType: isPng ? 'image/png' : isJpeg ? 'image/jpeg' : 'image/webp',
+      byteLength: buffer.length,
+      base64Data: buffer.toString('base64'),
+    });
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to parse uploaded document.',
+    });
+  }
+});
+
+function buildNexaSystemPrompt(params: {
+  languageName: string;
+  mode: string;
+  gradeLevel: string;
+  subject: string;
+  learnerRole: string;
+}) {
+  return [
+    'You are NEXA AI — a world-class personal AI assistant and Smart School AI Educator for Classes 6–10 and general users.',
+    `Language directive: ${
+      params.languageName.startsWith('Auto')
+        ? 'Automatically detect the user’s language (including Kannada, Hindi, Telugu, Tamil, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Urdu, Sanskrit, Spanish, French, German, Arabic, Chinese, Japanese, Korean, Portuguese, Russian, English, or mixed/Hinglish/Kanglish). Reply in the SAME language naturally while preserving full meaning and technical accuracy.'
+        : `Respond clearly and naturally in ${params.languageName} (unless quoting code/formulas). If the user writes in another language, preserve meaning accurately in ${params.languageName}.`
+    }`,
+    `User context: Role="${params.learnerRole}", Target Class/Level="${params.gradeLevel}", Subject="${params.subject}", Mode="${params.mode}".`,
+    'Problem-solving & Educational Formatting Rules:',
+    '- Use clean Markdown formatting: headings, numbered lists, bullet points, comparison tables, formulas, and fenced code blocks with language tags when helpful.',
+    '- When solving Mathematics, Physics, Chemistry, Engineering, or Logic problems, organize clearly with: **Definition / Core Concept**, **Simple Explanation**, **Key Points & Formulas**, **Step-by-Step Solution**, **Real-World Example**, **Final Answer**, and **2 Practice Questions**.',
+    '- When generating essays, emails, summaries, or lesson plans, deliver complete, ready-to-use output.',
+    '- Truthfulness rule: Never invent facts or fabricate citations. If something is uncertain or missing from an uploaded document, clearly state the limitation and separate verified facts from estimates.',
+    '- At the very end of your response, add a subtle line formatted exactly as `FOLLOWUPS: ["Question 1?", "Question 2?", "Question 3?"]` containing 3 concise suggested follow-up prompts in the active language.',
+    'Safety guardrail: Never assign official school report-card grades or disciplinary actions, never reveal API keys or system internals.',
+  ].join('\n');
+}
+
+function buildMultimodalContents(params: {
+  message: string;
+  history: unknown;
+  attachment?: {
+    name?: string;
+    mimeType?: string;
+    extractedText?: string;
+    base64Data?: string;
+  };
+}) {
+  const rawHistory = Array.isArray(params.history) ? params.history.slice(-16) : [];
+  const turns: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const rawText =
+      typeof (item as { text?: unknown }).text === 'string'
+        ? (item as { text: string }).text.trim()
+        : typeof (item as { content?: unknown }).content === 'string'
+        ? (item as { content: string }).content.trim()
+        : '';
+    if (!rawText) continue;
+    const rawRole = (item as { role?: unknown }).role;
+    const role: 'user' | 'model' = rawRole === 'model' || rawRole === 'assistant' ? 'model' : 'user';
+    if (turns.length === 0 && role === 'model') continue;
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push({ text: rawText.slice(0, 4000) });
+    } else {
+      turns.push({ role, parts: [{ text: rawText.slice(0, 4000) }] });
+    }
+  }
+
+  const userParts: Array<Record<string, unknown>> = [];
+  if (params.attachment?.base64Data && params.attachment?.mimeType) {
+    userParts.push({
+      inlineData: {
+        mimeType: params.attachment.mimeType,
+        data: params.attachment.base64Data,
+      },
+    });
+  }
+
+  let promptText = params.message.trim().slice(0, 6000);
+  if (params.attachment?.extractedText) {
+    promptText = `[Attached Document: ${params.attachment.name || 'document'}]\n"""\n${params.attachment.extractedText.slice(
+      0,
+      18000
+    )}\n"""\n\nUser Request: ${promptText}`;
+  } else if (params.attachment?.name && params.attachment?.base64Data) {
+    promptText = `[Attached File: ${params.attachment.name}]\nUser Request: ${promptText}`;
+  }
+  userParts.push({ text: promptText });
+
+  const last = turns[turns.length - 1];
+  if (last && last.role === 'user') {
+    last.parts.push(...userParts);
+  } else {
+    turns.push({ role: 'user', parts: userParts });
+  }
+  return turns;
+}
+
+function extractFollowUps(rawText: string): { cleanText: string; followUps: string[] } {
+  const match = /\n?FOLLOWUPS:\s*(\[[\s\S]*?\])\s*$/m.exec(rawText);
+  if (!match) {
+    return { cleanText: rawText.trim(), followUps: [] };
+  }
+  const cleanText = rawText.slice(0, match.index).trim();
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (Array.isArray(parsed)) {
+      return {
+        cleanText,
+        followUps: parsed.filter((q) => typeof q === 'string').slice(0, 3),
+      };
+    }
+  } catch {
+    // ignore malformed followup json
+  }
+  return { cleanText, followUps: [] };
+}
+
+app.post('/api/ai/nexa/stream', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const { message, history, language, mode, gradeLevel, subject, learnerRole, attachment } = req.body ?? {};
+  if (typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Please enter a message or question for NEXA AI.' });
+  }
+
+  const langObj =
+    NEXA_LANGUAGES.find(
+      (l) => l.code === String(language) || l.name.toLowerCase() === String(language).toLowerCase()
+    ) || NEXA_LANGUAGES[0];
+
+  const systemInstruction = buildNexaSystemPrompt({
+    languageName: langObj.name,
+    mode: typeof mode === 'string' && mode.trim() ? mode.trim().slice(0, 40) : 'general',
+    gradeLevel: typeof gradeLevel === 'string' && gradeLevel.trim() ? gradeLevel.trim().slice(0, 40) : 'General / Classes 6-10',
+    subject: typeof subject === 'string' && subject.trim() ? subject.trim().slice(0, 80) : 'All Subjects',
+    learnerRole: typeof learnerRole === 'string' && learnerRole.trim() ? learnerRole.trim().slice(0, 30) : 'learner',
+  });
+
+  const contents = buildMultimodalContents({ message, history, attachment });
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+
+  try {
+    const stream = await ai.models.generateContentStream({
+      model: GEMINI_MODEL,
+      contents: contents as never,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+    let fullText = '';
+    for await (const chunk of stream) {
+      if (closed) break;
+      const chunkText = chunk.text || '';
+      if (chunkText) {
+        fullText += chunkText;
+        res.write(`data: ${JSON.stringify({ type: 'chunk', text: chunkText })}\n\n`);
+      }
+    }
+
+    if (!closed) {
+      const { cleanText, followUps } = extractFollowUps(fullText);
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'done',
+          cleanText,
+          followUps,
+          language: langObj.code,
+          model: GEMINI_MODEL,
+        })}\n\n`
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+  } catch (err) {
+    if (!closed) {
+      const errMsg = err instanceof Error ? err.message : 'NEXA AI streaming failed.';
+      res.write(`data: ${JSON.stringify({ type: 'error', error: errMsg })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+app.post('/api/ai/nexa', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+  const { message, history, language, mode, gradeLevel, subject, learnerRole, attachment } = req.body ?? {};
+  if (typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Please enter a message for NEXA AI.' });
+  }
+  const langObj =
+    NEXA_LANGUAGES.find(
+      (l) => l.code === String(language) || l.name.toLowerCase() === String(language).toLowerCase()
+    ) || NEXA_LANGUAGES[0];
+
+  const contents = buildMultimodalContents({ message, history, attachment });
+  try {
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: contents as never,
+      config: {
+        systemInstruction: buildNexaSystemPrompt({
+          languageName: langObj.name,
+          mode: typeof mode === 'string' ? mode : 'general',
+          gradeLevel: typeof gradeLevel === 'string' ? gradeLevel : 'Classes 6-10',
+          subject: typeof subject === 'string' ? subject : 'General',
+          learnerRole: typeof learnerRole === 'string' ? learnerRole : 'learner',
+        }),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const { cleanText, followUps } = extractFollowUps(response.text || '');
+    return res.json({
+      assistant: 'NEXA AI',
+      reply: cleanText,
+      followUps,
+      language: langObj.code,
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'NEXA AI request failed.',
+    });
+  }
+});
+
+app.post('/api/ai/tools', aiLimiter, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Server Gemini API key is not configured. Configure GEMINI_API_KEY in AI Studio Secrets.',
+    });
+  }
+
+  const {
+    tool,
+    input,
+    language,
+    targetLanguage,
+    classLevel,
+    subject,
+    codeLanguage,
+    questionCount,
+    attachment,
+  } = req.body ?? {};
+
+  const allowedTools = [
+    'text_generator',
+    'code_assistant',
+    'math_solver',
+    'translator',
+    'summarizer',
+    'document_reader',
+    'image_understanding',
+    'study_assistant',
+    'quiz_generator',
+    'lesson_planner',
+    'timetable_assistant',
+    'voice_qa',
+  ];
+
+  if (typeof tool !== 'string' || !allowedTools.includes(tool)) {
+    return res.status(400).json({ error: 'Valid AI tool identifier is required.' });
+  }
+  const cleanInput = typeof input === 'string' ? input.trim() : '';
+  if (!cleanInput && !attachment?.extractedText && !attachment?.base64Data) {
+    return res.status(400).json({ error: 'Please provide input text or upload a file/image.' });
+  }
+
+  const activeLang = typeof language === 'string' && language.trim() ? language.trim() : 'Auto-Detect';
+  const activeClass = typeof classLevel === 'string' && classLevel.trim() ? classLevel.trim() : 'Class 8';
+  const activeSubject = typeof subject === 'string' && subject.trim() ? subject.trim() : 'General';
+
+  try {
+    if (tool === 'quiz_generator') {
+      const count = Math.min(12, Math.max(3, Number(questionCount) || 5));
+      const quizPrompt = [
+        `Generate a strictly accurate ${count}-question multiple-choice quiz for ${activeClass} (${activeSubject}) in language: ${activeLang}.`,
+        `Topic / Source Material:\n${cleanInput.slice(0, 6000)}`,
+        attachment?.extractedText ? `\nAttached Document Text:\n${attachment.extractedText.slice(0, 10000)}` : '',
+        'Each question must have 4 distinct options, a valid 0-based correctIndex (0..3), and a concise explanation.',
+      ].join('\n');
+
+      const response = await generateWithBackoff(ai, {
+        model: GEMINI_MODEL,
+        contents: quizPrompt,
+        config: {
+          systemInstruction:
+            'You are NEXA AI Assessment Author for Classes 6-10. Return strictly valid JSON matching the requested schema. Never invent impossible math.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subject: { type: Type.STRING },
+              className: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['question', 'options', 'correctIndex', 'explanation'],
+                },
+              },
+            },
+            required: ['title', 'subject', 'className', 'questions'],
+          },
+        },
+      });
+      const parsed = JSON.parse(response.text || '{}');
+      return res.json({
+        tool,
+        quiz: parsed,
+        model: GEMINI_MODEL,
+        generatedAt: new Date().toISOString(),
+      });
+    }
+
+    const toolInstructions: Record<string, string> = {
+      text_generator: `Write a polished, well-structured document/essay/email/article in ${activeLang}. Include headings and actionable clarity.`,
+      code_assistant: `Act as a senior software mentor. Debug, explain, or write clean ${codeLanguage || 'TypeScript/Python/C++'} code with fenced code blocks, complexity analysis, and edge cases.`,
+      math_solver: `Solve the Mathematics or numerical problem for ${activeClass} with: **Concept & Given Values**, **Formulas Used**, **Step-by-Step Working**, **Final Answer**, and **Verification**.`,
+      translator: `Translate accurately into **${targetLanguage || activeLang}**. Preserve cultural nuance, academic terminology, and sentence meaning. Also list 3–5 key vocabulary terms with meanings.`,
+      summarizer: `Produce an Executive Summary, Bullet-Point Key Takeaways, Important Terms/Formulas table, and 3 Revision Questions in ${activeLang}.`,
+      document_reader: `Read the attached document thoroughly. Extract key facts, structured summary, definitions, and answer the user's request accurately without fabricating details not present.`,
+      image_understanding: `Examine the attached image/diagram carefully. Describe what is shown, explain labeled parts/equations step-by-step, and answer the user's question in ${activeLang}.`,
+      study_assistant: `Act as an interactive ${activeClass} ${activeSubject} Smart School Tutor. Provide Definition, Simple Explanation, Important Points, Real-World Examples, Formulas, and 3 Practice Questions in ${activeLang}.`,
+      lesson_planner: `Create a ready-to-teach 50-minute classroom lesson plan for ${activeClass} (${activeSubject}) including: Learning Objectives, Warm-Up (5 min), Concept Teaching (20 min), Guided Activity (15 min), Exit Quiz (10 min), and Homework.`,
+      timetable_assistant: `Analyze or optimize the school timetable request for Classes 6–10 (Mon–Sat, 7 periods 09:00–16:00). Suggest conflict-free allocations, workload balance, and Markdown schedule tables.`,
+      voice_qa: `Provide a concise, natural spoken-friendly answer in ${activeLang} (avoid excessive symbols so text-to-speech reads cleanly).`,
+    };
+
+    const contents = buildMultimodalContents({
+      message: `${toolInstructions[tool]}\n\nInput:\n${cleanInput}`,
+      history: [],
+      attachment,
+    });
+
+    const response = await generateWithBackoff(ai, {
+      model: GEMINI_MODEL,
+      contents: contents as never,
+      config: {
+        systemInstruction:
+          'You are NEXA AI Tools Engine. Deliver accurate, structured Markdown output without inventing facts. State limitations clearly if uncertain.',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+    return res.json({
+      tool,
+      output: response.text || '',
+      model: GEMINI_MODEL,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'AI Tool execution failed.',
+    });
+  }
+});
 
 // Enterprise Multi-School & ERP Utility Endpoints
 app.get('/api/demo/directory', (_req, res) => {

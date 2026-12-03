@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CreditCard,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
   History,
   Tag,
   BarChart3,
+  Database,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -30,13 +31,16 @@ import { FeeCategory, FeeInvoice, Student } from '../types';
 import {
   completeFeePayment,
   createFeeInvoice,
+  getActiveTenantSchoolId,
   saveFeeCategory,
 } from '../lib/firestoreService';
 import { createFeeInstallmentOrDiscount } from '../lib/erpService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { downloadFeeReceiptPdf } from '../lib/pdfGenerator';
 import { useToast } from '../context/ToastContext';
 
 interface FeesViewProps {
+  schoolName?: string;
   fees: FeeInvoice[];
   feeCategories: FeeCategory[];
   students: Student[];
@@ -44,7 +48,14 @@ interface FeesViewProps {
   actor: { uid: string; name: string; role: string };
 }
 
-export function FeesView({ fees, feeCategories, students, isAdmin, actor }: FeesViewProps) {
+export function FeesView({
+  schoolName = 'RMSA Government School Hunsikatte',
+  fees,
+  feeCategories,
+  students,
+  isAdmin,
+  actor,
+}: FeesViewProps) {
   const { showToast } = useToast();
   const [subTab, setSubTab] = useState<'invoices' | 'categories' | 'history'>('invoices');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'partial' | 'paid'>('all');
@@ -71,6 +82,20 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
   const [invDueDate, setInvDueDate] = useState('2026-12-30');
   const [invScholarshipPct, setInvScholarshipPct] = useState('0');
   const [invInstallments, setInvInstallments] = useState('1');
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const activeInvStudentId = students.some((s) => s.id === invStudentId)
+    ? invStudentId
+    : students[0]?.id || '';
+
+  useEffect(() => {
+    if (feeCategories.length === 0) return;
+    const match = feeCategories.find((c) => c.name === invCategory);
+    if (!match) {
+      setInvCategory(feeCategories[0].name);
+      setInvAmount(String(feeCategories[0].amount || 500));
+    }
+  }, [feeCategories, invCategory]);
 
   const summary = useMemo(() => {
     const total = fees.reduce((s, f) => s + (f.amount || 0), 0);
@@ -180,6 +205,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
         webhookStatus: webhookData.webhookStatus,
         webhookVerifiedAt: webhookData.webhookVerifiedAt,
         paidAt: verified.paidAt,
+        schoolName,
         actor,
       });
 
@@ -219,7 +245,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
 
   const handleIssueInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    const st = students.find((s) => s.id === invStudentId) || students[0];
+    const st = students.find((s) => s.id === activeInvStudentId) || students[0];
     if (!st) return;
     try {
       await createFeeInvoice({
@@ -345,10 +371,39 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
           </button>
         </div>
 
-        <p className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
-          <ShieldCheck className="w-4 h-4 text-teal-500" />
-          HMAC-SHA256 Gateway + Webhook Verified
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={async () => {
+                setSeedingDemo(true);
+                try {
+                  const count = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+                  showToast(
+                    'Demo Fee Ledger Loaded',
+                    count > 0
+                      ? `Added ${count} demo fee structures & invoices.`
+                      : 'Demo fee structures & invoices are already loaded.',
+                    'success'
+                  );
+                } catch (err) {
+                  showToast('Sync Error', err instanceof Error ? err.message : 'Unable to seed fees.', 'error');
+                } finally {
+                  setSeedingDemo(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold"
+            >
+              <Database className="w-3.5 h-3.5 text-indigo-500" />
+              {seedingDemo ? 'Loading...' : 'Load Demo Fees'}
+            </button>
+          )}
+          <p className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-teal-500" />
+            HMAC-SHA256 Gateway + Webhook Verified
+          </p>
+        </div>
       </div>
 
       {subTab === 'invoices' && (
@@ -389,7 +444,14 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
                     return (
                       <tr key={fee.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.03]">
                         <td className="py-3 px-4">
-                          <p className="font-semibold text-slate-900 dark:text-white">{fee.studentName}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white">{fee.studentName}</p>
+                            {fee.isDemo && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs font-mono text-slate-500">
                             {fee.admissionNo} · {fee.className}
                           </p>
@@ -498,7 +560,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
                     <td className="py-3 px-4 text-right">
                       <button
                         type="button"
-                        onClick={() => downloadFeeReceiptPdf(h)}
+                        onClick={() => downloadFeeReceiptPdf(h, schoolName)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold"
                       >
                         <FileDown className="w-3.5 h-3.5 text-indigo-500" />
@@ -529,7 +591,14 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
                 className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-4 flex items-center justify-between"
               >
                 <div>
-                  <h4 className="font-semibold text-slate-900 dark:text-white">{fc.name}</h4>
+                  <div className="flex items-center gap-2">
+                    <h4 className="font-semibold text-slate-900 dark:text-white">{fc.name}</h4>
+                    {fc.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                        DEMO
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-500">{fc.description}</p>
                 </div>
                 <div className="text-right">
@@ -601,7 +670,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
               >
                 <h4 className="font-display text-base font-bold">Issue New Student Invoice</h4>
                 <select
-                  value={invStudentId}
+                  value={activeInvStudentId}
                   onChange={(e) => setInvStudentId(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 >
@@ -611,14 +680,32 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
                     </option>
                   ))}
                 </select>
-                <input
-                  type="text"
-                  required
-                  value={invCategory}
-                  onChange={(e) => setInvCategory(e.target.value)}
-                  placeholder="Category"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                />
+                {feeCategories.length > 0 ? (
+                  <select
+                    value={feeCategories.some((c) => c.name === invCategory) ? invCategory : feeCategories[0].name}
+                    onChange={(e) => {
+                      setInvCategory(e.target.value);
+                      const picked = feeCategories.find((c) => c.name === e.target.value);
+                      if (picked) setInvAmount(String(picked.amount));
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  >
+                    {feeCategories.map((fc) => (
+                      <option key={fc.id} value={fc.name}>
+                        {fc.name} (₹{fc.amount.toLocaleString('en-IN')})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={invCategory}
+                    onChange={(e) => setInvCategory(e.target.value)}
+                    placeholder="Category"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <input
                     type="text"
@@ -679,7 +766,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
                   <button
                     type="button"
                     onClick={async () => {
-                      const st = students.find((s) => s.id === invStudentId) || students[0];
+                      const st = students.find((s) => s.id === activeInvStudentId) || students[0];
                       if (!st) return;
                       try {
                         const res = await fetch('/api/erp/fee-calculate', {
@@ -733,7 +820,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
             <div className="flex items-center justify-between mb-4">
               <div>
                 <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                  RMSA Hunsikatte Fee Gateway
+                  {schoolName} · Fee Gateway
                 </p>
                 <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                   Complete Fee Payment
@@ -874,11 +961,14 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
             </div>
             <div className="rounded-xl border border-slate-200 dark:border-white/10 p-4 space-y-2.5 text-sm">
               <p className="font-display font-bold text-indigo-600 dark:text-indigo-400">
-                RMSA Government School Hunsikatte
+                {schoolName}
               </p>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">Receipt No</span>
-                <span className="font-mono">{receiptFee.receiptNo || `RMSA-${receiptFee.id}`}</span>
+                <span className="font-mono">
+                  {receiptFee.receiptNo ||
+                    `${schoolName.replace(/[^A-Z]/g, '').slice(0, 4) || 'SCH'}-${receiptFee.id}`}
+                </span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">Transaction ID</span>
@@ -908,7 +998,7 @@ export function FeesView({ fees, feeCategories, students, isAdmin, actor }: Fees
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => downloadFeeReceiptPdf(receiptFee)}
+                onClick={() => downloadFeeReceiptPdf(receiptFee, schoolName)}
                 className="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
               >
                 <FileDown className="w-4 h-4" />

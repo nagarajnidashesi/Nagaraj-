@@ -39,10 +39,11 @@ import { Student, SchoolClass } from '../types';
 import {
   createOrUpdateStudent,
   deleteStudentRecord,
+  getActiveTenantSchoolId,
   importStudentsBatch,
 } from '../lib/firestoreService';
 import { promoteOrTransferStudent } from '../lib/erpService';
-import { seedDemoAcademicsAndTimetable } from '../lib/schoolSeed';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 import { ProfilePhotoPicker, STUDENT_PLACEHOLDER_AVATARS } from './ProfilePhotoPicker';
 
@@ -156,15 +157,19 @@ export function StudentsView({
     return { female, male, clearedFees, pendingFees, pie };
   }, [students]);
 
+  const activeTargetClassId = classes.some((c) => c.id === targetClassId)
+    ? targetClassId
+    : classes[0]?.id || '';
+
   const handleLoadDemoStudents = async () => {
     setSeedingDemo(true);
     try {
-      const added = await seedDemoAcademicsAndTimetable(actor.uid, actor.name);
+      const added = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
       showToast(
         'Classes 6–10 Demo Synced',
         added > 0
-          ? `Added ${added} missing records across Classes 6th–10th.`
-          : 'All 30 demo students (Classes 6th–10th) are already synced.',
+          ? `Added ${added} missing records across Classes 6th–10th for this campus.`
+          : 'All demo students (Classes 6th–10th) are already synced.',
         'success'
       );
     } catch (err) {
@@ -176,8 +181,11 @@ export function StudentsView({
 
   const openAddModal = () => {
     const defaultClass = classes[0];
+    const admPrefix = schoolName.toLowerCase().includes('hunsikatte')
+      ? 'RMSA'
+      : (schoolName.match(/\b[A-Z]/g) || ['S', 'C', 'H']).join('').slice(0, 4) || 'SCH';
     setEditingStudent(null);
-    setAdmissionNo(`RMSA2026${String(students.length + 1).padStart(3, '0')}`);
+    setAdmissionNo(`${admPrefix}2026${String(students.length + 1).padStart(3, '0')}`);
     setFullName('');
     setClassId(defaultClass?.id || 'cls_10');
     setSectionName('A');
@@ -187,7 +195,7 @@ export function StudentsView({
     setParentName('');
     setParentPhone('');
     setParentEmail('');
-    setAddress('Hunsikatte, Davangere');
+    setAddress(schoolName.toLowerCase().includes('hunsikatte') ? 'Hunsikatte, Davangere' : '');
     setFeeTotal('2000');
     setStatus('active');
     setPhotoUrl(STUDENT_PLACEHOLDER_AVATARS[0].url);
@@ -333,7 +341,12 @@ export function StudentsView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `rmsa_hunsikatte_students_${new Date().toISOString().slice(0, 10)}.csv`);
+    const fileSlug =
+      schoolName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'school';
+    link.setAttribute('download', `${fileSlug}_students_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -678,7 +691,14 @@ export function StudentsView({
                           className="w-9 h-9 rounded-xl object-cover bg-slate-200 dark:bg-slate-800 shrink-0"
                         />
                         <div>
-                          <p className="font-semibold text-slate-900 dark:text-white">{st.fullName}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white">{st.fullName}</p>
+                            {st.isDemo && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             Roll #{st.rollNumber || '-'} · {st.gender || 'Student'}
                           </p>
@@ -1249,7 +1269,7 @@ export function StudentsView({
               e.preventDefault();
               setSaving(true);
               try {
-                const targetCls = classes.find((c) => c.id === targetClassId);
+                const targetCls = classes.find((c) => c.id === activeTargetClassId);
                 await promoteOrTransferStudent({
                   student: promoteTarget,
                   action: promoteAction,
@@ -1285,7 +1305,7 @@ export function StudentsView({
               </select>
               {promoteAction === 'promote' && (
                 <select
-                  value={targetClassId}
+                  value={activeTargetClassId}
                   onChange={(e) => setTargetClassId(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0f1322] text-sm"
                 >

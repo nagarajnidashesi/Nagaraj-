@@ -550,6 +550,17 @@ export async function logTransportCheckpoint(route: TransportRoute, checkpoint: 
   }
 }
 
+export async function assignStudentTransportRoute(studentId: string, transportRouteId: string) {
+  try {
+    await updateDoc(doc(db, 'students', studentId), {
+      transportRouteId: transportRouteId.trim().slice(0, 128),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `students/${studentId}`);
+  }
+}
+
 // --- Payroll, Inventory, Events & Complaints ---
 
 export async function createOrPayPayroll(

@@ -45,6 +45,7 @@ import {
   SCHOOL_CREST_LOGO_URL,
 } from '../lib/schoolSeed';
 import { NovaChatPanel } from './NovaChatPanel';
+import { NexaToolsView } from './NexaToolsView';
 
 interface LandingPageProps {
   onOpenAuth: (role?: UserRole, mode?: 'login' | 'signup') => void;
@@ -119,8 +120,9 @@ export function LandingPage({
   const [calcAttendedDays, setCalcAttendedDays] = useState<number>(138);
   const [calcTotalDays, setCalcTotalDays] = useState<number>(170);
 
-  // Floating Nova Quick Drawer State
+  // Floating NEXA Quick Drawer State & Landing AI Tab
   const [novaDrawerOpen, setNovaDrawerOpen] = useState(false);
+  const [landingAiTab, setLandingAiTab] = useState<'chat' | 'tools'>('chat');
 
   // Admissions Inquiry Form
   const [studentName, setStudentName] = useState('');
@@ -298,10 +300,10 @@ export function LandingPage({
               Home
             </a>
             <a href="#demo-explorer" className="hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0">
-              Live Demo
+              Classes 6–10
             </a>
             <a href="#nova" className="hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0">
-              Nova AI
+              NEXA AI
             </a>
             <a href="#portals" className="hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0">
               Portals
@@ -346,10 +348,10 @@ export function LandingPage({
               Home
             </a>
             <a href="#demo-explorer" onClick={() => setMobileMenuOpen(false)} className="py-2 text-sm font-medium">
-              Live Demo
+              Classes 6–10
             </a>
             <a href="#nova" onClick={() => setMobileMenuOpen(false)} className="py-2 text-sm font-medium">
-              Nova AI
+              NEXA AI
             </a>
             <a href="#portals" onClick={() => setMobileMenuOpen(false)} className="py-2 text-sm font-medium">
               Portals
@@ -366,20 +368,20 @@ export function LandingPage({
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-7 space-y-6">
             <p className="text-sm font-medium text-white/90 tracking-wide">
-              RMSA Government High School · Hunsikatte, Davangere · Bilingual Medium
+              NEXA AI · Personal AI Assistant &amp; Smart School Learning Platform · RMSA Hunsikatte
             </p>
             <h1 className="font-display font-bold tracking-tight text-white leading-[1.08] text-[clamp(2.25rem,4.2vw,3.75rem)] max-w-2xl [text-wrap:balance]">
-              Where Bright Futures Begin Every Morning
+              Smart School Learning &amp; Multilingual AI Companion
             </h1>
             <p className="text-base sm:text-lg text-white/90 max-w-xl leading-relaxed">
-              Secondary education for Classes 6 to 10 with QR and face attendance, live timetables, parent fee receipts, and Nova — our conversational AI problem solver.
+              Dedicated dashboards for Classes 6 to 10, 7-period Mon–Sat timetables, interactive online tests, QR &amp; face attendance, and NEXA AI with voice, file understanding &amp; 12 learning tools.
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <a
                 href="#demo-explorer"
                 className="inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-[#f472b6] hover:bg-[#ec4899] text-white font-semibold text-sm shadow-md transition-colors whitespace-nowrap shrink-0"
               >
-                Explore Live Demo
+                Explore Classes 6–10
                 <ArrowRight className="w-4 h-4" />
               </a>
               <a
@@ -387,15 +389,15 @@ export function LandingPage({
                 className="inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-[#5c67d8] hover:bg-[#4f58c7] text-white font-semibold text-sm shadow-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Sparkles className="w-4 h-4" />
-                Ask Nova AI
+                Launch NEXA AI
               </a>
             </div>
             <div className="pt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-white/90">
-              <span>Classes 6–10</span>
+              <span>Classes 6–10 Learning</span>
               <span aria-hidden="true">·</span>
-              <span>Interactive Demo Workspace</span>
+              <span>20+ Languages &amp; Voice</span>
               <span aria-hidden="true">·</span>
-              <span>Nova AI Assistant</span>
+              <span>12 AI Study Tools</span>
             </div>
           </div>
 
@@ -1015,32 +1017,57 @@ export function LandingPage({
         )}
       </section>
 
-      {/* Ask Nova AI — Full Embedded ChatGPT/Gemini Style Assistant */}
+      {/* Ask NEXA AI — Full Embedded Multilingual AI Assistant + 12 AI Tools */}
       <section id="nova" className="bg-slate-100/80 border-y border-slate-200 py-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-                02. Meet Nova AI
+                02. Meet NEXA AI
               </p>
               <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-                Conversational Problem Solver &amp; Study Assistant
+                Multilingual Personal AI Assistant &amp; 12 Study Tools
               </h2>
               <p className="text-sm text-slate-600 max-w-2xl">
-                Ask Nova anything just like ChatGPT or Gemini — solve math equations step-by-step, clarify science concepts, debug code, draft speeches, or explore new topics together.
+                Chat in 20+ languages including Kannada, Hindi, and English with voice input/output, upload PDF/DOCX/images, or switch to the 12 AI Tools studio below.
               </p>
             </div>
-            <p className="text-xs text-slate-500">
-              Multi-turn memory · Saved chat threads · Powered by Gemini
-            </p>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-white border border-slate-200 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setLandingAiTab('chat')}
+                className={`px-3.5 py-2 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                  landingAiTab === 'chat'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                NEXA AI Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setLandingAiTab('tools')}
+                className={`px-3.5 py-2 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                  landingAiTab === 'tools'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                12 AI Tools Studio
+              </button>
+            </div>
           </div>
 
-          <NovaChatPanel
-            userName={userDisplayName || 'Student / Visitor'}
-            userRole={isSignedIn ? 'member' : 'visitor'}
-            storageScope="public_website"
-            variant="embedded"
-          />
+          {landingAiTab === 'chat' ? (
+            <NovaChatPanel
+              userName={userDisplayName || 'Student / Visitor'}
+              userRole={isSignedIn ? 'member' : 'visitor'}
+              storageScope="public_website"
+              variant="embedded"
+            />
+          ) : (
+            <NexaToolsView userName={userDisplayName || 'Student / Visitor'} />
+          )}
         </div>
       </section>
 
@@ -1421,25 +1448,25 @@ export function LandingPage({
         </div>
       </footer>
 
-      {/* Floating Nova AI Quick Launcher Button + Drawer */}
+      {/* Floating NEXA AI Quick Launcher Button + Drawer */}
       <button
         type="button"
         onClick={() => setNovaDrawerOpen((v) => !v)}
-        aria-label="Open Nova AI assistant"
+        aria-label="Open NEXA AI assistant"
         className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold shadow-xl transition-transform hover:scale-[1.02] whitespace-nowrap"
       >
         <MessageSquare className="w-4 h-4" />
-        {novaDrawerOpen ? 'Close Nova' : 'Ask Nova AI'}
+        {novaDrawerOpen ? 'Close NEXA' : 'Ask NEXA AI'}
       </button>
 
       {novaDrawerOpen && (
         <div className="fixed bottom-20 right-4 sm:right-5 z-50 w-[calc(100vw-2rem)] sm:w-[460px] shadow-2xl rounded-2xl">
           <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 text-white rounded-t-2xl">
-            <span className="text-xs font-semibold">Nova AI · Quick Problem Solver</span>
+            <span className="text-xs font-semibold">NEXA AI · Multilingual Tutor &amp; Problem Solver</span>
             <button
               type="button"
               onClick={() => setNovaDrawerOpen(false)}
-              aria-label="Close Nova drawer"
+              aria-label="Close NEXA drawer"
               className="p-1 rounded-lg hover:bg-white/10"
             >
               <X className="w-4 h-4" />

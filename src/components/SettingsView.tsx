@@ -39,6 +39,7 @@ import { SCHOOL_CREST_LOGO_URL } from '../lib/schoolSeed';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 
 interface SettingsViewProps {
+  schoolName?: string;
   settings: SchoolSettings | null;
   teachers: Teacher[];
   activities: ActivityLog[];
@@ -52,6 +53,7 @@ type SettingsTab = 'general' | 'user' | 'attendance' | 'security' | 'appearance'
 const ALL_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function SettingsView({
+  schoolName = 'RMSA Government School Hunsikatte',
   settings,
   teachers,
   activities,
@@ -87,7 +89,7 @@ export function SettingsView({
 
   // School-wide settings state
   const [form, setForm] = useState({
-    schoolName: 'RMSA Government School Hunsikatte',
+    schoolName: schoolName || 'RMSA Government School Hunsikatte',
     logoUrl: SCHOOL_CREST_LOGO_URL,
     address: 'Hunsikatte Village, Davangere District, Karnataka 577512',
     phone: '+91 8192 245 610',
@@ -117,9 +119,12 @@ export function SettingsView({
   });
 
   useEffect(() => {
-    if (!settings) return;
+    if (!settings) {
+      setForm((prev) => ({ ...prev, schoolName: schoolName || prev.schoolName }));
+      return;
+    }
     setForm({
-      schoolName: settings.schoolName || 'RMSA Government School Hunsikatte',
+      schoolName: settings.schoolName || schoolName || 'RMSA Government School Hunsikatte',
       logoUrl: settings.logoUrl || SCHOOL_CREST_LOGO_URL,
       address: settings.address || '',
       phone: settings.phone || '',
@@ -147,7 +152,7 @@ export function SettingsView({
       compactSidebarDefault: settings.compactSidebarDefault ?? false,
       showFeeWidgetDefault: settings.showFeeWidgetDefault ?? true,
     });
-  }, [settings]);
+  }, [settings, schoolName]);
 
   // User Settings state
   const [displayName, setDisplayName] = useState(profile?.displayName || actor.name);
@@ -321,14 +326,16 @@ export function SettingsView({
     if (!isAdmin) return;
     setBackingUp(true);
     try {
-      const result = await exportAndRecordDatabaseBackup(actor);
+      const result = await exportAndRecordDatabaseBackup(actor, form.schoolName);
       const blob = new Blob([JSON.stringify(result.payload, null, 2)], {
         type: 'application/json',
       });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `RMSA_Firestore_Backup_${result.exportedAt.slice(0, 10)}.json`);
+      const filePrefix =
+        (form.schoolName.match(/\b[A-Z]/g) || ['S', 'C', 'H']).join('').slice(0, 4) || 'SCH';
+      link.setAttribute('download', `${filePrefix}_Firestore_Backup_${result.exportedAt.slice(0, 10)}.json`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);

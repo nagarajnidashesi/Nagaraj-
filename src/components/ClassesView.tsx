@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, BookOpen, Users, Layers, X, Database, BarChart3, Save } from 'lucide-react';
+import {
+  Plus,
+  BookOpen,
+  Users,
+  Layers,
+  X,
+  Database,
+  BarChart3,
+  Save,
+  Trash2,
+  Pencil,
+} from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -11,8 +22,17 @@ import {
   Legend,
 } from 'recharts';
 import { SchoolClass, SectionItem, SubjectItem, Teacher, Student } from '../types';
-import { saveClassRecord, saveSectionRecord, saveSubjectRecord } from '../lib/firestoreService';
-import { seedDemoAcademicsAndTimetable } from '../lib/schoolSeed';
+import {
+  deleteClassRecord,
+  deleteSectionRecord,
+  deleteSubjectRecord,
+  getActiveTenantSchoolId,
+  saveClassRecord,
+  saveSectionRecord,
+  saveSubjectRecord,
+  updateSubjectRecord,
+} from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface ClassesViewProps {
@@ -52,6 +72,13 @@ export function ClassesView({
   const [subName, setSubName] = useState('');
   const [subCode, setSubCode] = useState('');
   const [subHours, setSubHours] = useState('5');
+  const [editingSubject, setEditingSubject] = useState<SubjectItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: 'subject' | 'section' | 'class';
+    id: string;
+    label: string;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
 
@@ -82,11 +109,15 @@ export function ClassesView({
   const handleLoadDemoAcademics = async () => {
     setSeedingDemo(true);
     try {
-      const added = await seedDemoAcademicsAndTimetable(actor.uid, actor.name);
+      const added = await seedActiveTenantDemoData(
+        getActiveTenantSchoolId(),
+        actor.uid,
+        actor.name
+      );
       showToast(
         'Demo Classes & Subjects Ready',
         added > 0
-          ? `Added ${added} missing classes, sections, subjects & attendance records.`
+          ? `Added ${added} missing classes, sections, subjects & campus records.`
           : 'All demo classes and subjects are already loaded.',
         'success'
       );
@@ -178,29 +209,77 @@ export function ClassesView({
     }
   };
 
-  const handleAddSubject = async (e: React.FormEvent) => {
+  const openCreateSubjectModal = () => {
+    setEditingSubject(null);
+    setSubName('');
+    setSubCode('');
+    setSubHours('5');
+    setTeacherId('');
+    setSubjectModalOpen(true);
+  };
+
+  const openEditSubjectModal = (sub: SubjectItem) => {
+    setEditingSubject(sub);
+    setSubName(sub.name);
+    setSubCode(sub.code);
+    setSubHours(String(sub.weeklyHours ?? 5));
+    setTeacherId(sub.teacherId || '');
+    setSubjectModalOpen(true);
+  };
+
+  const handleSaveSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClass) return;
     setSaving(true);
     try {
       const t = teachers.find((x) => x.id === teacherId);
-      await saveSubjectRecord({
-        classId: activeClass.id,
-        className: activeClass.name,
+      const payload = {
+        classId: editingSubject?.classId || activeClass.id,
+        className: editingSubject?.className || activeClass.name,
         name: subName,
         code: subCode,
         teacherId: t?.id,
         teacherName: t?.fullName,
         weeklyHours: Number(subHours) || 5,
-      });
+      };
+      if (editingSubject) {
+        await updateSubjectRecord(editingSubject.id, payload, actor);
+        showToast('Subject Updated', `${subName} (${subCode}) updated.`, 'success');
+      } else {
+        await saveSubjectRecord(payload, actor);
+        showToast('Subject Added', `${subName} assigned to ${activeClass.name}.`, 'success');
+      }
       setSubjectModalOpen(false);
+      setEditingSubject(null);
       setSubName('');
       setSubCode('');
-      showToast('Subject Added', `${subName} assigned to ${activeClass.name}.`, 'success');
     } catch (err) {
-      showToast('Failed', err instanceof Error ? err.message : 'Unable to add subject.', 'error');
+      showToast('Failed', err instanceof Error ? err.message : 'Unable to save subject.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.kind === 'subject') {
+        await deleteSubjectRecord(deleteTarget.id, deleteTarget.label, actor);
+        showToast('Subject Deleted', `${deleteTarget.label} removed from curriculum.`, 'info');
+      } else if (deleteTarget.kind === 'section') {
+        await deleteSectionRecord(deleteTarget.id, deleteTarget.label, actor);
+        showToast('Section Deleted', `${deleteTarget.label} removed.`, 'info');
+      } else {
+        await deleteClassRecord(deleteTarget.id, deleteTarget.label, actor);
+        if (selectedClassId === deleteTarget.id) setSelectedClassId('');
+        showToast('Class Deleted', `${deleteTarget.label} removed.`, 'info');
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      showToast('Delete Failed', err instanceof Error ? err.message : 'Unable to delete item.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -247,7 +326,7 @@ export function ClassesView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSubjectModalOpen(true)}
+                  onClick={openCreateSubjectModal}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold whitespace-nowrap shrink-0"
                 >
                   <BookOpen className="w-4 h-4" />
@@ -290,10 +369,39 @@ export function ClassesView({
         </div>
       )}
 
+      {/* Empty State when no classes exist yet */}
+      {sortedClasses.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-white/70 dark:bg-[#131829]/80 p-8 text-center space-y-3">
+          <BookOpen className="w-8 h-8 text-indigo-500 mx-auto" />
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              No Classes or Subjects Configured Yet
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Load the demo curriculum for Classes 6–10 (sections, subjects, weekly periods, and class teachers) or add your first class manually.
+            </p>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={handleLoadDemoAcademics}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
+              <Database className="w-3.5 h-3.5" />
+              {seedingDemo ? 'Loading Demo Curriculum...' : 'Load Demo Classes & Subjects'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Class Selector Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         {sortedClasses.map((c) => {
           const count = students.filter((s) => s.classId === c.id).length;
+          const secCount = sections.filter((s) => s.classId === c.id).length;
+          const subForClass = subjects.filter((sub) => sub.classId === c.id);
+          const weeklyHrs = subForClass.reduce((acc, sub) => acc + (sub.weeklyHours ?? 5), 0);
           const selected = activeClass?.id === c.id;
           return (
             <button
@@ -318,6 +426,9 @@ export function ClassesView({
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 truncate">
                 {c.classTeacherName || 'Assign teacher'}
+              </p>
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                {secCount} sec · {subForClass.length} subj · {weeklyHrs}h/wk
               </p>
             </button>
           );
@@ -373,7 +484,21 @@ export function ClassesView({
                     />
                   </div>
                 </div>
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        kind: 'class',
+                        id: activeClass.id,
+                        label: activeClass.name,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Class
+                  </button>
                   <button
                     type="submit"
                     disabled={saving}
@@ -394,17 +519,35 @@ export function ClassesView({
                 {classSections.map((sec) => (
                   <div
                     key={sec.id}
-                    className="flex items-center justify-between p-3 rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-semibold text-slate-900 dark:text-white">Section {sec.name}</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-slate-500 truncate">
                         Room {sec.roomNumber || 'TBD'} · {sec.classTeacherName || 'Faculty'}
                       </p>
                     </div>
-                    <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                      {students.filter((s) => s.classId === activeClass.id && s.sectionName === sec.name).length} students
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                        {students.filter((s) => s.classId === activeClass.id && s.sectionName === sec.name).length} students
+                      </span>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: 'section',
+                              id: sec.id,
+                              label: `${activeClass.name} Section ${sec.name}`,
+                            })
+                          }
+                          title="Delete section"
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
                 {classSections.length === 0 && (
@@ -414,24 +557,75 @@ export function ClassesView({
             </div>
 
             <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5">
-              <h3 className="font-display font-semibold text-slate-900 dark:text-white mb-3">
-                Subjects ({classSubjects.length})
-              </h3>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 className="font-display font-semibold text-slate-900 dark:text-white">
+                    Subjects ({classSubjects.length})
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                    Total weekly periods: {classSubjects.reduce((sum, s) => sum + (s.weeklyHours ?? 5), 0)} hrs/wk
+                  </p>
+                </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={openCreateSubjectModal}
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+                  >
+                    + Add Subject
+                  </button>
+                )}
+              </div>
               <div className="space-y-2.5">
                 {classSubjects.map((sub) => (
                   <div
                     key={sub.id}
-                    className="flex items-center justify-between p-3 rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
                   >
-                    <div>
-                      <p className="font-semibold text-slate-900 dark:text-white">{sub.name}</p>
-                      <p className="text-xs text-slate-500">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-semibold text-slate-900 dark:text-white">{sub.name}</p>
+                        {sub.isDemo && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-bold uppercase">
+                            DEMO
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 truncate">
                         {sub.code} · {sub.teacherName || 'Unassigned'}
                       </p>
                     </div>
-                    <span className="font-mono text-xs tabular-nums text-indigo-600 dark:text-indigo-400">
-                      {sub.weeklyHours ?? 5} hrs/wk
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-xs tabular-nums text-indigo-600 dark:text-indigo-400">
+                        {sub.weeklyHours ?? 5} hrs/wk
+                      </span>
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditSubjectModal(sub)}
+                            title="Edit subject"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: 'subject',
+                                id: sub.id,
+                                label: `${sub.name} (${sub.code})`,
+                              })
+                            }
+                            title="Delete subject"
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
                 {classSubjects.length === 0 && (
@@ -587,15 +781,17 @@ export function ClassesView({
         </div>
       )}
 
-      {/* Add Subject Modal */}
+      {/* Add / Edit Subject Modal */}
       {subjectModalOpen && activeClass && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] p-6">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-display text-lg font-bold">Add Subject to {activeClass.name}</h3>
+              <h3 className="font-display text-lg font-bold">
+                {editingSubject ? `Edit Subject · ${editingSubject.name}` : `Add Subject to ${activeClass.name}`}
+              </h3>
               <button type="button" onClick={() => setSubjectModalOpen(false)}><X className="w-5 h-5" /></button>
             </div>
-            <form onSubmit={handleAddSubject} className="space-y-4">
+            <form onSubmit={handleSaveSubject} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium mb-1">Subject Name</label>
                 <input
@@ -649,9 +845,43 @@ export function ClassesView({
                 disabled={saving}
                 className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
               >
-                {saving ? 'Saving...' : 'Assign Subject'}
+                {saving ? 'Saving...' : editingSubject ? 'Save Changes' : 'Assign Subject'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Dialog for Deleting Subject / Section / Class */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] p-6 space-y-4">
+            <div className="flex items-center gap-2.5 text-rose-500">
+              <Trash2 className="w-5 h-5" />
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Confirm Delete {deleteTarget.kind === 'subject' ? 'Subject' : deleteTarget.kind === 'section' ? 'Section' : 'Class'}
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Are you sure you want to permanently remove <strong className="text-slate-900 dark:text-white">{deleteTarget.label}</strong> from Firestore?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+              >
+                {deleting ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
           </div>
         </div>
       )}

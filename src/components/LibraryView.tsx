@@ -7,9 +7,12 @@ import {
   RotateCcw,
   AlertCircle,
   X,
+  Database,
 } from 'lucide-react';
 import { BookTransaction, LibraryBook, Student, Teacher } from '../types';
 import { issueLibraryBook, returnLibraryBook, saveLibraryBook } from '../lib/erpService';
+import { getActiveTenantSchoolId } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface LibraryViewProps {
@@ -34,6 +37,7 @@ export function LibraryView({
   const [addBookOpen, setAddBookOpen] = useState(false);
   const [issueTarget, setIssueTarget] = useState<LibraryBook | null>(null);
   const [busy, setBusy] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   // New Book form
   const [isbn, setIsbn] = useState('');
@@ -75,6 +79,22 @@ export function LibraryView({
     ).length;
     return { totalTitles, totalCopiesCount, availableCount, activeLoans, overdueCount };
   }, [books, transactions]);
+
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'Library Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo library & campus records.` : 'Demo library catalog already present.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed library data.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,14 +196,25 @@ export function LibraryView({
             />
           </div>
           {canManage && (
-            <button
-              type="button"
-              onClick={() => setAddBookOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-            >
-              <Plus className="w-4 h-4" />
-              Add Book
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={handleLoadDemo}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Loading...' : 'Load Demo Books'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddBookOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              >
+                <Plus className="w-4 h-4" />
+                Add Book
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -197,7 +228,14 @@ export function LibraryView({
           >
             <div>
               <div className="flex items-center justify-between text-[11px] font-mono text-indigo-400">
-                <span>{bk.category}</span>
+                <span className="flex items-center gap-1.5">
+                  {bk.category}
+                  {bk.isDemo && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                      DEMO
+                    </span>
+                  )}
+                </span>
                 <span>Shelf {bk.shelfCode}</span>
               </div>
               <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white mt-1">
@@ -258,7 +296,14 @@ export function LibraryView({
                 const isOverdue = tx.status !== 'returned' && lateDays > 0;
                 return (
                   <tr key={tx.id}>
-                    <td className="py-3 pr-4 font-medium text-slate-900 dark:text-white">{tx.bookTitle}</td>
+                    <td className="py-3 pr-4 font-medium text-slate-900 dark:text-white">
+                      {tx.bookTitle}
+                      {tx.isDemo && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
+                        </span>
+                      )}
+                    </td>
                     <td className="py-3 pr-4">
                       {tx.borrowerName}{' '}
                       <span className="text-slate-400">({tx.borrowerAdmissionNo || tx.borrowerRole})</span>

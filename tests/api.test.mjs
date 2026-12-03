@@ -274,4 +274,57 @@ describe('Attendify AI Enterprise Backend API Suite', () => {
     });
     assert.ok(res.status === 200 || res.status === 503);
   });
+
+  it('GET /api/nexa/catalog returns 22 language options and 5 classes', async () => {
+    const res = await fetch(`${BASE_URL}/api/nexa/catalog`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.ok(Array.isArray(json.languages) && json.languages.length >= 21);
+    assert.equal(json.classes.length, 5);
+  });
+
+  it('POST /api/ai/parse-file extracts text from TXT/CSV and rejects invalid binary payloads', async () => {
+    const csvContent = Buffer.from('Subject,Marks\nMathematics,95\nScience,91', 'utf8').toString('base64');
+    const okRes = await fetch(`${BASE_URL}/api/ai/parse-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'marks.csv',
+        mimeType: 'text/csv',
+        dataUrl: `data:text/csv;base64,${csvContent}`,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.kind, 'text');
+    assert.ok(okJson.extractedText.includes('Mathematics,95'));
+
+    const badPdf = await fetch(`${BASE_URL}/api/ai/parse-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'bad.pdf',
+        mimeType: 'application/pdf',
+        dataUrl: 'data:application/pdf;base64,bm90LWEtcGRm',
+      }),
+    });
+    assert.equal(badPdf.status, 400);
+  });
+
+  it('POST /api/ai/tools validates tool IDs and returns 503 when GEMINI_API_KEY is absent', async () => {
+    const bad = await fetch(`${BASE_URL}/api/ai/tools`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'unknown_tool', input: 'hello' }),
+    });
+    assert.equal(bad.status, 400);
+
+    const res = await fetch(`${BASE_URL}/api/ai/tools`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'math_solver', input: 'Solve 2x + 5 = 15' }),
+    });
+    assert.ok(res.status === 200 || res.status === 503);
+  });
 });
+

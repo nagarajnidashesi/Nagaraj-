@@ -42,17 +42,24 @@ import {
   SchoolClass,
   Student,
   Teacher,
+  TeacherAttendanceRecord,
 } from '../types';
 import { downloadAnalyticsReportPdf, downloadCsvReport } from '../lib/pdfGenerator';
-import { saveAttendanceEntries } from '../lib/firestoreService';
-import { seedDemoAcademicsAndTimetable } from '../lib/schoolSeed';
+import {
+  getActiveTenantSchoolId,
+  saveAttendanceEntries,
+  updateTeacherAttendanceStatus,
+} from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface SmartAnalyticsViewProps {
+  schoolName?: string;
   students: Student[];
   teachers: Teacher[];
   classes: SchoolClass[];
   attendance: AttendanceRecord[];
+  teacherAttendance?: TeacherAttendanceRecord[];
   fees: FeeInvoice[];
   exams: Exam[];
   examResults: ExamResult[];
@@ -78,10 +85,12 @@ type Granularity = 'daily' | 'weekly' | 'monthly' | 'annual';
 type ReportSubTab = 'overview' | 'students' | 'classes_teachers' | 'fees_exams';
 
 export function SmartAnalyticsView({
+  schoolName = 'RMSA Government School Hunsikatte',
   students,
   teachers,
   classes,
   attendance,
+  teacherAttendance = [],
   fees,
   exams,
   examResults,
@@ -91,6 +100,7 @@ export function SmartAnalyticsView({
   onNavigate,
 }: SmartAnalyticsViewProps) {
   const { showToast } = useToast();
+  const [updatingTeacherId, setUpdatingTeacherId] = useState<string | null>(null);
 
   const [granularity, setGranularity] = useState<Granularity>('daily');
   const [subTab, setSubTab] = useState<ReportSubTab>('overview');
@@ -385,12 +395,112 @@ export function SmartAnalyticsView({
     };
   }, [exams, examResults, classFilter]);
 
+  const dateFilteredTeacherAttendance = useMemo(() => {
+    return teacherAttendance.filter((rec) => {
+      if (fromDate && rec.date < fromDate) return false;
+      if (toDate && rec.date > toDate) return false;
+      return true;
+    });
+  }, [teacherAttendance, fromDate, toDate]);
+
+  const hasDemoData = useMemo(
+    () =>
+      students.some((s) => s.isDemo) ||
+      attendance.some((a) => a.isDemo) ||
+      teacherAttendance.some((t) => t.isDemo) ||
+      classes.some((c) => c.isDemo),
+    [students, attendance, teacherAttendance, classes]
+  );
+
+  const combinedAttendanceRateSeries = useMemo(() => {
+    const getBucketKey = (dateStr: string): string => {
+      if (granularity === 'daily') return dateStr;
+      if (granularity === 'monthly') return dateStr.slice(0, 7);
+      if (granularity === 'annual') return dateStr.slice(0, 4);
+      const d = new Date(`${dateStr}T00:00:00`);
+      if (Number.isNaN(d.getTime())) return dateStr;
+      const day = d.getDay();
+      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+      d.setDate(diff);
+      return `Wk ${d.toISOString().slice(5, 10)}`;
+    };
+
+    const buckets = new Map<
+      string,
+      {
+        label: string;
+        stuPresent: number;
+        stuTotal: number;
+        tchPresent: number;
+        tchAbsent: number;
+        tchLeave: number;
+        tchTotal: number;
+      }
+    >();
+
+    for (const rec of cohortAttendanceLogs) {
+      const key = getBucketKey(rec.date);
+      const cur = buckets.get(key) || {
+        label: key,
+        stuPresent: 0,
+        stuTotal: 0,
+        tchPresent: 0,
+        tchAbsent: 0,
+        tchLeave: 0,
+        tchTotal: 0,
+      };
+      cur.stuTotal += 1;
+      if (rec.status === 'present' || rec.status === 'late' || rec.status === 'half_day') {
+        cur.stuPresent += rec.status === 'half_day' ? 0.5 : 1;
+      }
+      buckets.set(key, cur);
+    }
+
+    for (const trec of dateFilteredTeacherAttendance) {
+      const key = getBucketKey(trec.date);
+      const cur = buckets.get(key) || {
+        label: key,
+        stuPresent: 0,
+        stuTotal: 0,
+        tchPresent: 0,
+        tchAbsent: 0,
+        tchLeave: 0,
+        tchTotal: 0,
+      };
+      cur.tchTotal += 1;
+      if (trec.status === 'present') cur.tchPresent += 1;
+      else if (trec.status === 'on_leave') cur.tchLeave += 1;
+      else cur.tchAbsent += 1;
+      buckets.set(key, cur);
+    }
+
+    return Array.from(buckets.values())
+      .sort((a, b) => a.label.localeCompare(b.label))
+      .slice(-14)
+      .map((b) => ({
+        label: granularity === 'daily' ? b.label.slice(5) : b.label,
+        studentRate: b.stuTotal > 0 ? Math.round((b.stuPresent / b.stuTotal) * 100) : null,
+        teacherRate: b.tchTotal > 0 ? Math.round((b.tchPresent / b.tchTotal) * 100) : null,
+        teacherPresent: b.tchPresent,
+        teacherAbsent: b.tchAbsent,
+        teacherLeave: b.tchLeave,
+      }));
+  }, [cohortAttendanceLogs, dateFilteredTeacherAttendance, granularity]);
+
   const teacherStats = useMemo(() => {
     const present = teachers.filter((t) => t.attendanceStatus === 'present').length;
     const onLeave = teachers.filter((t) => t.attendanceStatus === 'on_leave').length;
     const absent = teachers.filter((t) => t.attendanceStatus === 'absent').length;
-    return { present, onLeave, absent, total: teachers.length };
-  }, [teachers]);
+    const totalLogs = dateFilteredTeacherAttendance.length;
+    const presentLogs = dateFilteredTeacherAttendance.filter((r) => r.status === 'present').length;
+    const avgRate =
+      totalLogs > 0
+        ? Math.round((presentLogs / totalLogs) * 100)
+        : teachers.length > 0
+        ? Math.round((present / teachers.length) * 100)
+        : 0;
+    return { present, onLeave, absent, total: teachers.length, avgRate, totalLogs };
+  }, [teachers, dateFilteredTeacherAttendance]);
 
   const teacherStatusGraphData = useMemo(
     () => [
@@ -400,6 +510,19 @@ export function SmartAnalyticsView({
     ],
     [teacherStats]
   );
+
+  const perTeacherHistory = useMemo(() => {
+    const map = new Map<string, { present: number; absent: number; leave: number; total: number }>();
+    for (const rec of dateFilteredTeacherAttendance) {
+      const cur = map.get(rec.teacherId) || { present: 0, absent: 0, leave: 0, total: 0 };
+      cur.total += 1;
+      if (rec.status === 'present') cur.present += 1;
+      else if (rec.status === 'on_leave') cur.leave += 1;
+      else cur.absent += 1;
+      map.set(rec.teacherId, cur);
+    }
+    return map;
+  }, [dateFilteredTeacherAttendance]);
 
   const effectiveQuickClassId =
     quickClassId !== 'all'
@@ -417,18 +540,45 @@ export function SmartAnalyticsView({
     if (!actor) return;
     setSeedingDemo(true);
     try {
-      const added = await seedDemoAcademicsAndTimetable(actor.uid, actor.name);
+      const added = await seedActiveTenantDemoData(
+        getActiveTenantSchoolId(),
+        actor.uid,
+        actor.name
+      );
       showToast(
         'Analytics Demo Synced',
         added > 0
-          ? `Added ${added} missing classes, subjects, timetable slots & attendance records.`
-          : 'All demo analytics datasets are already present.',
+          ? `Added ${added} missing demo records (classes, subjects, faculty & student attendance logs).`
+          : 'All demo analytics datasets are already present for this school.',
         'success'
       );
     } catch (err) {
       showToast('Sync Failed', err instanceof Error ? err.message : 'Unable to load demo data.', 'error');
     } finally {
       setSeedingDemo(false);
+    }
+  };
+
+  const handleQuickTeacherStatus = async (
+    teacher: Teacher,
+    status: 'present' | 'absent' | 'on_leave'
+  ) => {
+    if (!actor) return;
+    setUpdatingTeacherId(teacher.id);
+    try {
+      await updateTeacherAttendanceStatus(teacher.id, teacher.fullName, status, actor, {
+        employeeCode: teacher.employeeCode,
+        schoolId: teacher.schoolId,
+      });
+      showToast(
+        'Faculty Attendance Updated',
+        `${teacher.fullName} marked ${status.replace('_', ' ')} for today.`,
+        'success'
+      );
+    } catch (err) {
+      showToast('Update Failed', err instanceof Error ? err.message : 'Unable to update status.', 'error');
+    } finally {
+      setUpdatingTeacherId(null);
     }
   };
 
@@ -483,6 +633,7 @@ export function SmartAnalyticsView({
         : classes.find((c) => c.id === classFilter)?.name || classFilter;
     downloadAnalyticsReportPdf({
       title: 'School Analytics & Attendance Audit',
+      schoolName,
       granularity,
       dateRangeLabel: fromDate || toDate ? `${fromDate || 'Start'} to ${toDate || 'Today'}` : 'All Recorded Dates',
       classLabel: selectedClassName,
@@ -524,8 +675,10 @@ export function SmartAnalyticsView({
   };
 
   const handleExportCsv = () => {
+    const filePrefix =
+      (schoolName.match(/\b[A-Z]/g) || ['S', 'C', 'H']).join('').slice(0, 4) || 'SCH';
     downloadCsvReport(
-      `RMSA_Analytics_${granularity}_${new Date().toISOString().slice(0, 10)}.csv`,
+      `${filePrefix}_Analytics_${granularity}_${new Date().toISOString().slice(0, 10)}.csv`,
       [
         'Admission No',
         'Student Name',
@@ -569,11 +722,18 @@ export function SmartAnalyticsView({
             <BarChart3 className="w-6 h-6 text-white" />
           </div>
           <div>
-            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
-              Attendance &amp; Academic Analytics
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+                Attendance &amp; Academic Analytics
+              </h2>
+              {hasDemoData && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-100 text-[10px] font-bold tracking-wide">
+                  DEMO DATA
+                </span>
+              )}
+            </div>
             <p className="text-xs sm:text-sm text-indigo-100">
-              Daily, weekly, monthly &amp; annual attendance, teacher logs, fee analytics &amp; exam performance
+              Daily, weekly, monthly &amp; annual student &amp; teacher attendance, fee analytics &amp; exam performance
             </p>
           </div>
         </div>
@@ -594,7 +754,7 @@ export function SmartAnalyticsView({
             ))}
           </div>
 
-          {isAdmin && actor && (
+          {(isAdmin || isStaff) && actor && (
             <button
               type="button"
               disabled={seedingDemo}
@@ -602,7 +762,7 @@ export function SmartAnalyticsView({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Database className="w-3.5 h-3.5" />
-              {seedingDemo ? 'Loading...' : 'Load Demo Dataset'}
+              {seedingDemo ? 'Loading...' : 'Load Demo Data'}
             </button>
           )}
 
@@ -977,38 +1137,77 @@ export function SmartAnalyticsView({
       {/* SUB-TAB 1: OVERVIEW & PRESENT VS ABSENT TRENDS */}
       {subTab === 'overview' && (
         <>
-          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5 shadow-sm">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-indigo-500" />
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Present vs Absent Comparison ({granularity.charAt(0).toUpperCase() + granularity.slice(1)} View)
-                </h3>
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-indigo-500" />
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Student Present vs Absent ({granularity.charAt(0).toUpperCase() + granularity.slice(1)})
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-500 font-mono">{timeSeriesData.length} periods</span>
               </div>
-              <span className="text-xs text-slate-500 font-mono">{timeSeriesData.length} periods</span>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={timeSeriesData}>
+                    <defs>
+                      <linearGradient id="presentFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="absentFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Area type="monotone" dataKey="present" name="Students Present + Late" stroke="#10b981" fill="url(#presentFill)" strokeWidth={2} />
+                    <Area type="monotone" dataKey="absent" name="Students Absent" stroke="#f43f5e" fill="url(#absentFill)" strokeWidth={2} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={timeSeriesData}>
-                  <defs>
-                    <linearGradient id="presentFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                    </linearGradient>
-                    <linearGradient id="absentFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Legend />
-                  <Area type="monotone" dataKey="present" name="Present + Late" stroke="#10b981" fill="url(#presentFill)" strokeWidth={2} />
-                  <Area type="monotone" dataKey="absent" name="Absent" stroke="#f43f5e" fill="url(#absentFill)" strokeWidth={2} />
-                </AreaChart>
-              </ResponsiveContainer>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-teal-500" />
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Students vs Faculty Attendance Rate (%)
+                  </h3>
+                </div>
+                <span className="text-xs text-teal-500 font-mono font-semibold">
+                  Faculty Avg: {teacherStats.avgRate}%
+                </span>
+              </div>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={combinedAttendanceRateSeries}>
+                    <defs>
+                      <linearGradient id="stuRateFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="tchRateFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#14b8a6" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#14b8a6" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(val) => [`${val ?? 0}%`, '']} />
+                    <Legend />
+                    <Area type="monotone" dataKey="studentRate" name="Student Attendance %" stroke="#6366f1" fill="url(#stuRateFill)" strokeWidth={2} connectNulls />
+                    <Area type="monotone" dataKey="teacherRate" name="Teacher Attendance %" stroke="#14b8a6" fill="url(#tchRateFill)" strokeWidth={2} connectNulls />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 
@@ -1241,31 +1440,49 @@ export function SmartAnalyticsView({
           </div>
 
           <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-emerald-500" />
-                <h3 className="font-display text-base font-bold">Faculty Attendance Overview</h3>
+                <h3 className="font-display text-base font-bold">Faculty Attendance &amp; 14-Day History</h3>
               </div>
               <span className="font-mono text-xs text-emerald-500 tabular-nums">
-                {teacherStats.present} Present · {teacherStats.absent} Absent · {teacherStats.onLeave} On Leave
+                Today: {teacherStats.present}P · {teacherStats.absent}A · {teacherStats.onLeave}L ({teacherStats.avgRate}% Avg)
               </span>
             </div>
 
             {teachers.length > 0 && (
-              <div className="h-44">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={teacherStatusGraphData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
-                    <XAxis dataKey="status" tick={{ fontSize: 11 }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Bar dataKey="count" name="Teachers" radius={[6, 6, 0, 0]}>
-                      {teacherStatusGraphData.map((entry) => (
-                        <Cell key={entry.status} fill={entry.fill} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="h-44 rounded-xl border border-slate-100 dark:border-white/5 p-2">
+                  <p className="text-[11px] font-semibold text-slate-500 mb-1 px-1">Today&apos;s Faculty Mix</p>
+                  <ResponsiveContainer width="100%" height="88%">
+                    <BarChart data={teacherStatusGraphData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
+                      <XAxis dataKey="status" tick={{ fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Bar dataKey="count" name="Teachers" radius={[6, 6, 0, 0]}>
+                        {teacherStatusGraphData.map((entry) => (
+                          <Cell key={entry.status} fill={entry.fill} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="h-44 rounded-xl border border-slate-100 dark:border-white/5 p-2">
+                  <p className="text-[11px] font-semibold text-slate-500 mb-1 px-1">14-Day Faculty Attendance Trend</p>
+                  <ResponsiveContainer width="100%" height="88%">
+                    <BarChart data={combinedAttendanceRateSeries}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
+                      <XAxis dataKey="label" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Bar dataKey="teacherPresent" name="Present" stackId="tf" fill="#10b981" />
+                      <Bar dataKey="teacherLeave" name="On Leave" stackId="tf" fill="#f59e0b" />
+                      <Bar dataKey="teacherAbsent" name="Absent" stackId="tf" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               </div>
             )}
 
@@ -1275,34 +1492,78 @@ export function SmartAnalyticsView({
                   <tr className="border-b border-slate-200 dark:border-white/10 text-xs text-slate-500">
                     <th className="py-2.5 px-3">Teacher</th>
                     <th className="py-2.5 px-3">Subjects</th>
-                    <th className="py-2.5 px-3 text-right">Status</th>
+                    <th className="py-2.5 px-3 text-right">14d Rate</th>
+                    <th className="py-2.5 px-3 text-right">Today / Quick Mark</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/10">
-                  {teachers.map((t) => (
-                    <tr key={t.id}>
-                      <td className="py-2.5 px-3">
-                        <p className="font-semibold">{t.fullName}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{t.employeeCode}</p>
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500">
-                        {(t.subjects || []).join(', ') || 'General'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-lg text-xs font-semibold capitalize ${
-                            t.attendanceStatus === 'present'
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : t.attendanceStatus === 'on_leave'
-                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                              : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {t.attendanceStatus.replace('_', ' ')}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {teachers.map((t) => {
+                    const hist = perTeacherHistory.get(t.id);
+                    const rate14d =
+                      hist && hist.total > 0
+                        ? Math.round((hist.present / hist.total) * 100)
+                        : t.attendanceStatus === 'present'
+                        ? 100
+                        : 0;
+                    return (
+                      <tr key={t.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-semibold">{t.fullName}</p>
+                            {t.isDemo && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-slate-500">{t.employeeCode}</p>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-500">
+                          {(t.subjects || []).join(', ') || 'General'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-xs font-bold tabular-nums text-indigo-500">
+                          {rate14d}%
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {actor && (isAdmin || t.userId === actor.uid) ? (
+                            <div className="inline-flex items-center gap-1">
+                              {(['present', 'absent', 'on_leave'] as const).map((st) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  disabled={updatingTeacherId === t.id}
+                                  onClick={() => handleQuickTeacherStatus(t, st)}
+                                  className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold capitalize transition-colors ${
+                                    t.attendanceStatus === st
+                                      ? st === 'present'
+                                        ? 'bg-emerald-600 text-white'
+                                        : st === 'on_leave'
+                                        ? 'bg-amber-500 text-white'
+                                        : 'bg-rose-600 text-white'
+                                      : 'bg-slate-100 dark:bg-white/5 text-slate-500 hover:bg-slate-200 dark:hover:bg-white/10'
+                                  }`}
+                                >
+                                  {st === 'on_leave' ? 'Leave' : st}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-lg text-xs font-semibold capitalize ${
+                                t.attendanceStatus === 'present'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : t.attendanceStatus === 'on_leave'
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {t.attendanceStatus.replace('_', ' ')}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

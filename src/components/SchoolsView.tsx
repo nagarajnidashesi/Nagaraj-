@@ -9,9 +9,11 @@ import {
   CheckCircle2,
   Users,
   X,
+  Database,
 } from 'lucide-react';
 import { SchoolInfo } from '../types';
 import { createOrUpdateSchool, toggleSchoolStatus } from '../lib/erpService';
+import { seedMultiSchoolEnterpriseDemo } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface SchoolsViewProps {
@@ -33,6 +35,7 @@ export function SchoolsView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SchoolInfo | null>(null);
   const [saving, setSaving] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
@@ -152,6 +155,24 @@ export function SchoolsView({
     }
   };
 
+  const handleSyncMultiSchoolDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedMultiSchoolEnterpriseDemo(actor.uid, actor.name);
+      showToast(
+        '3-School Demo Synced',
+        ops > 0
+          ? `Seeded ${ops} multi-school demo records across all 3 tenants.`
+          : 'All 3 demo schools and records are already populated.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Sync Failed', err instanceof Error ? err.message : 'Unable to seed 3-school demo.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Multi-Tenant Summary KPIs */}
@@ -188,14 +209,25 @@ export function SchoolsView({
           </p>
         </div>
         {isSuperAdmin && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Create School Tenant
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={handleSyncMultiSchoolDemo}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+            >
+              <Database className="w-3.5 h-3.5" />
+              {seedingDemo ? 'Syncing...' : 'Sync 3-School Demo'}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Create School Tenant
+            </button>
+          </div>
         )}
       </div>
 
@@ -216,9 +248,16 @@ export function SchoolsView({
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="font-mono text-[11px] uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
-                      {sch.code} · {sch.subscriptionPlan || 'enterprise'}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-mono text-[11px] uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
+                        {sch.code} · {sch.subscriptionPlan || 'enterprise'}
+                      </p>
+                      {sch.isDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
+                        </span>
+                      )}
+                    </div>
                     <h3 className="font-display text-base font-bold text-slate-900 dark:text-white mt-0.5">
                       {sch.name}
                     </h3>

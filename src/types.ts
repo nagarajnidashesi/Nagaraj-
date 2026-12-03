@@ -179,6 +179,22 @@ export interface AttendanceRecord {
   isDemo?: boolean;
 }
 
+export interface TeacherAttendanceRecord {
+  id: string;
+  schoolId: string;
+  date: string;
+  teacherId: string;
+  teacherName: string;
+  employeeCode: string;
+  status: 'present' | 'absent' | 'on_leave';
+  remarks?: string;
+  markedByUid: string;
+  markedByName?: string;
+  isDemo?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface QrSession {
   id: string;
   schoolId: string;
@@ -191,6 +207,7 @@ export interface QrSession {
   status: 'active' | 'expired' | 'closed';
   createdByUid: string;
   createdByName?: string;
+  isDemo?: boolean;
   createdAt?: unknown;
 }
 
@@ -682,3 +699,132 @@ export interface ComplaintTicket {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+// --- NEXA AI Assistant & Smart School Learning Platform (Classes 6–10) ---
+
+export type CurriculumBoard = 'karnataka_state' | 'cbse' | 'custom';
+
+export interface AiConversation {
+  id: string;
+  userId: string;
+  schoolId: string;
+  title: string;
+  language: string;
+  mode?: string;
+  classLevel?: string;
+  messageCount?: number;
+  lastMessagePreview?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AiMessage {
+  id: string;
+  conversationId: string;
+  userId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  followUps?: string[];
+  createdAt?: unknown;
+}
+
+export interface LearningChapter {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  gradeLevel: number;
+  subjectName: string;
+  chapterNumber: number;
+  title: string;
+  summary: string;
+  keyPoints: string[];
+  formulas?: string[];
+  practiceQuestions?: string[];
+  videoUrl?: string;
+  videoTitle?: string;
+  board?: CurriculumBoard;
+  isDemo?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StudyMaterial {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  subjectName: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  materialType: 'notes' | 'video' | 'assignment' | 'question_bank' | 'document';
+  title: string;
+  content: string;
+  resourceUrl?: string;
+  uploadedByUid: string;
+  uploadedByName: string;
+  isDemo?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface QuizQuestionItem {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation?: string;
+}
+
+export interface OnlineQuiz {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  subjectName: string;
+  chapterTitle?: string;
+  title: string;
+  durationMinutes: number;
+  questions: QuizQuestionItem[];
+  createdByUid: string;
+  createdByName: string;
+  isDemo?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface QuizAttempt {
+  id: string;
+  schoolId: string;
+  quizId: string;
+  quizTitle: string;
+  classId: string;
+  className: string;
+  subjectName: string;
+  studentUid: string;
+  studentName: string;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  answers: number[];
+  submittedAt: string;
+  createdAt?: unknown;
+}
+
+export interface StudentProgress {
+  id: string;
+  schoolId: string;
+  userId: string;
+  classId: string;
+  subjectName: string;
+  chapterId: string;
+  chapterTitle: string;
+  status: 'not_started' | 'in_progress' | 'completed';
+  completionPct: number;
+  notesCount?: number;
+  updatedAt?: unknown;
+  createdAt?: unknown;
+}
+

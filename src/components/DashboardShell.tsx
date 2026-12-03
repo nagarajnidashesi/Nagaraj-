@@ -33,6 +33,8 @@ import {
   Bus,
   Boxes,
   Compass,
+  Wrench,
+  BookMarked,
 } from 'lucide-react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -40,16 +42,27 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { seedDemoTeacherAttendance } from '../lib/schoolSeed';
-import { seedMultiSchoolEnterpriseDemo } from '../lib/multiSchoolSeed';
+import {
+  seedActiveTenantDemoData,
+  seedMultiSchoolEnterpriseDemo,
+} from '../lib/multiSchoolSeed';
 import {
   getActiveTenantSchoolId,
   markNotificationRead,
   setActiveTenantSchoolId,
 } from '../lib/firestoreService';
+import {
+  subscribeLearningChapters,
+  subscribeOnlineQuizzes,
+  subscribeQuizAttempts,
+  subscribeStudentProgress,
+  subscribeStudyMaterials,
+} from '../lib/nexaService';
 import { useOfflineAttendance } from '../hooks/useOfflineAttendance';
 import {
   Student,
   Teacher,
+  TeacherAttendanceRecord,
   SchoolClass,
   SectionItem,
   SubjectItem,
@@ -81,6 +94,11 @@ import {
   InventoryItem,
   SchoolEvent,
   ComplaintTicket,
+  LearningChapter,
+  StudyMaterial,
+  OnlineQuiz,
+  QuizAttempt,
+  StudentProgress,
   UserRole,
 } from '../types';
 import { AdminDashboardView } from './AdminDashboardView';
@@ -98,6 +116,8 @@ import { TimetableView } from './TimetableView';
 import { ExamsView } from './ExamsView';
 import { ParentPortalView } from './ParentPortalView';
 import { AiAssistantView } from './AiAssistantView';
+import { NexaToolsView } from './NexaToolsView';
+import { SmartLearningView } from './SmartLearningView';
 import { SettingsView } from './SettingsView';
 import { SchoolsView } from './SchoolsView';
 import { HomeworkView } from './HomeworkView';
@@ -155,8 +175,9 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
     return getActiveTenantSchoolId();
   });
 
-  // Sync singleton active tenant id immediately on render/change
-  setActiveTenantSchoolId(selectedSchoolId);
+  useEffect(() => {
+    setActiveTenantSchoolId(selectedSchoolId);
+  }, [selectedSchoolId]);
 
   const handleSelectSchool = (schoolId: string) => {
     setActiveTenantSchoolId(schoolId);
@@ -175,6 +196,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
   const [schools, setSchools] = useState<SchoolInfo[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [teacherAttendance, setTeacherAttendance] = useState<TeacherAttendanceRecord[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [sections, setSections] = useState<SectionItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
@@ -207,6 +229,11 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [schoolEvents, setSchoolEvents] = useState<SchoolEvent[]>([]);
   const [complaints, setComplaints] = useState<ComplaintTicket[]>([]);
+  const [learningChapters, setLearningChapters] = useState<LearningChapter[]>([]);
+  const [studyMaterials, setStudyMaterials] = useState<StudyMaterial[]>([]);
+  const [onlineQuizzes, setOnlineQuizzes] = useState<OnlineQuiz[]>([]);
+  const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
+  const [studentProgress, setStudentProgress] = useState<StudentProgress[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const bootSeededRef = useRef(false);
@@ -256,7 +283,11 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
     const schoolFilter = where('schoolId', '==', selectedSchoolId);
 
     // Global school tenants registry (readable by all signed-in users via code string rule)
-    subscribeCol<SchoolInfo>('schools', query(collection(db, 'schools')), setSchools);
+    subscribeCol<SchoolInfo>(
+      'schools',
+      query(collection(db, 'schools'), where('code', '>=', '')),
+      setSchools
+    );
 
     // School-wide readable catalog & announcements
     subscribeCol<SchoolClass>('classes', query(collection(db, 'classes'), schoolFilter), setClasses);
@@ -339,9 +370,10 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
       setBookTransactions([]);
     }
 
-    // Students list (permitted for staff, accountant, librarian, transport_manager, or own email)
+    // Students list (permitted for staff, accountant, librarian, transport_manager, super admin preview, or own email)
     if (
       isStaff ||
+      isSuperAdminReal ||
       effectiveRole === 'accountant' ||
       effectiveRole === 'librarian' ||
       effectiveRole === 'transport_manager'
@@ -361,15 +393,21 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
       );
     }
 
-    // Teachers list
-    if (isStaff || effectiveRole === 'accountant') {
+    // Teachers list & Teacher Attendance logs
+    if (isStaff || isSuperAdminReal || effectiveRole === 'accountant') {
       subscribeCol<Teacher>('teachers', query(collection(db, 'teachers'), schoolFilter), setTeachers);
+      subscribeCol<TeacherAttendanceRecord>(
+        'teacherAttendance',
+        query(collection(db, 'teacherAttendance'), schoolFilter),
+        setTeacherAttendance
+      );
     } else {
       setTeachers([]);
+      setTeacherAttendance([]);
     }
 
-    // Restricted / Personal collections scoped per role
-    if (isStaff) {
+    // Restricted / Personal collections scoped per role (or school-scoped during Super Admin UI Preview)
+    if (isStaff || isSuperAdminReal) {
       subscribeCol<AttendanceRecord>(
         'attendance',
         query(collection(db, 'attendance'), schoolFilter),
@@ -512,39 +550,82 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
       setPtmMeetings([]);
     }
 
+    // NEXA Smart School Learning subscriptions (Classes 6–10)
+    unsubs.push(subscribeLearningChapters(selectedSchoolId, setLearningChapters));
+    unsubs.push(subscribeStudyMaterials(selectedSchoolId, setStudyMaterials));
+    unsubs.push(subscribeOnlineQuizzes(selectedSchoolId, setOnlineQuizzes));
+    unsubs.push(subscribeQuizAttempts(selectedSchoolId, firebaseUser.uid, isStaff, setQuizAttempts));
+    unsubs.push(subscribeStudentProgress(selectedSchoolId, firebaseUser.uid, isStaff, setStudentProgress));
+
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [firebaseUser, profile, selectedSchoolId, isStaff, isAdmin, canFinance, effectiveRole]);
+  }, [firebaseUser, profile, selectedSchoolId, isStaff, isAdmin, isSuperAdminReal, canFinance, effectiveRole]);
 
-  // Auto-seed multi-school enterprise dataset once on Admin/SuperAdmin boot
+  // Auto-seed multi-school enterprise dataset once on verified Admin/SuperAdmin boot
   useEffect(() => {
-    if (!isAdmin || !firebaseUser || bootSeededRef.current) return;
+    if (!isAdmin || !isEmailVerified || !firebaseUser || bootSeededRef.current) return;
     bootSeededRef.current = true;
-    seedMultiSchoolEnterpriseDemo(firebaseUser.uid, actor.name).catch(() => {});
-  }, [isAdmin, firebaseUser, actor.name]);
+    seedMultiSchoolEnterpriseDemo(firebaseUser.uid, actor.name).catch((err) => {
+      console.warn('Auto demo sync skipped/partial:', err);
+    });
+  }, [isAdmin, isEmailVerified, firebaseUser, actor.name]);
+
+  const formatSeedError = (err: unknown): string => {
+    if (!(err instanceof Error)) return 'Unable to load demo data.';
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string; path?: string };
+      if (parsed?.error) {
+        return parsed.path ? `[${parsed.path}] ${parsed.error}` : parsed.error;
+      }
+    } catch {
+      // ignore non-JSON errors
+    }
+    return err.message;
+  };
 
   const handleManualSeed = async () => {
     if (!firebaseUser) return;
     try {
       const count = await seedMultiSchoolEnterpriseDemo(firebaseUser.uid, actor.name);
-      await seedDemoTeacherAttendance();
+      await seedDemoTeacherAttendance(firebaseUser.uid, actor.name);
       showToast(
         'Multi-School Demo Database Synced',
         `${count} enterprise records verified across RMSA Hunsikatte, GHS Davangere, and MRS Harihar.`,
         'success'
       );
     } catch (err) {
-      showToast('Initialization Error', err instanceof Error ? err.message : 'Unable to seed.', 'error');
+      showToast('Initialization Error', formatSeedError(err), 'error');
+    }
+  };
+
+  const handleSeedCurrentSchoolDemo = async () => {
+    if (!firebaseUser) return;
+    try {
+      const count = await seedActiveTenantDemoData(selectedSchoolId, firebaseUser.uid, actor.name);
+      showToast(
+        'School Demo Data Loaded',
+        count > 0
+          ? `Added ${count} demo records (Classes 6–10, Faculty & Student Attendance, Exams, Fees & ERP) for this campus.`
+          : 'All demo records for this campus are already up to date.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Sync Error', formatSeedError(err), 'error');
     }
   };
 
   const unreadNotifications = useMemo(
     () =>
       notifications.filter(
-        (n) => !n.isRead && (n.targetRole === 'all' || n.targetRole === effectiveRole || isAdmin)
+        (n) =>
+          !n.isRead &&
+          (n.targetRole === 'all' || n.targetRole === effectiveRole || isAdmin) &&
+          (!n.targetEmail ||
+            n.targetEmail.toLowerCase() === (firebaseUser?.email || '').toLowerCase() ||
+            isAdmin)
       ),
-    [notifications, effectiveRole, isAdmin]
+    [notifications, effectiveRole, isAdmin, firebaseUser?.email]
   );
 
   const navGroups = useMemo(() => {
@@ -558,7 +639,9 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
       },
       { id: 'schools', label: 'Schools Console', icon: Building2, show: isSuperAdminReal || isAdmin },
       { id: 'analytics', label: 'Smart Analytics', icon: BarChart3, show: isStaff },
-      { id: 'ai_assistant', label: isStaff ? 'Nova AI & Analytics' : 'Nova AI Assistant', icon: Sparkles, show: true },
+      { id: 'ai_assistant', label: isStaff ? 'NEXA AI & Analytics' : 'NEXA AI Assistant', icon: Sparkles, show: true },
+      { id: 'ai_tools', label: '12 AI Tools Studio', icon: Wrench, show: true },
+      { id: 'smart_learning', label: 'Smart Learning (6–10)', icon: BookMarked, show: isStaff || effectiveRole === 'student' || effectiveRole === 'parent' },
       { id: 'attendance', label: 'Attendance (QR/Face)', icon: CalendarCheck, show: isStaff || effectiveRole === 'student' },
       { id: 'students', label: 'Students & ID Cards', icon: GraduationCap, show: isStaff },
       { id: 'teachers', label: 'Teachers', icon: Users, show: isStaff },
@@ -625,12 +708,38 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
   // Use cached offline roster fallback when browser is offline
   const effectiveStudents = !offline.isOnline && students.length === 0 ? offline.cachedRoster : students;
 
+  // Scope Parent/Student preview cleanly to a sample student/family when Super Admin previews non-staff roles
+  const previewScopedStudents = useMemo(() => {
+    if (isSuperAdminReal && previewRole === 'parent' && effectiveStudents.length > 0) {
+      const sampleEmail = effectiveStudents[0].parentEmail;
+      return sampleEmail
+        ? effectiveStudents.filter((s) => s.parentEmail === sampleEmail)
+        : effectiveStudents.slice(0, 2);
+    }
+    if (isSuperAdminReal && previewRole === 'student' && effectiveStudents.length > 0) {
+      return [effectiveStudents[0]];
+    }
+    return effectiveStudents;
+  }, [isSuperAdminReal, previewRole, effectiveStudents]);
+
+  const demoRecordExists = useMemo(
+    () =>
+      students.some((s) => s.isDemo) ||
+      teachers.some((t) => t.isDemo) ||
+      teacherAttendance.some((ta) => ta.isDemo) ||
+      attendance.some((a) => a.isDemo) ||
+      classes.some((c) => c.isDemo),
+    [students, teachers, teacherAttendance, attendance, classes]
+  );
+
   const pageTitleMap: Record<string, string> = {
     parent_portal: 'Parent Portal · Ward Overview & Messaging',
     dashboard: `${effectiveRole.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())} Dashboard`,
     schools: 'Multi-School Tenant Console & Subscriptions',
     analytics: 'Advanced Analytics & PDF Reports',
-    ai_assistant: isStaff ? 'Nova AI · Problem Solver & School Hub' : 'Nova AI · Personal Assistant & Solver',
+    ai_assistant: isStaff ? 'NEXA AI · Assistant, Tools & School Hub' : 'NEXA AI · Personal Assistant & Solver',
+    ai_tools: 'NEXA AI Tools Studio · 12 Specialized Workspaces',
+    smart_learning: 'Smart School Learning Platform · Classes 6 to 10',
     attendance: 'Advanced Attendance (Manual · QR · Face · Offline Sync)',
     students: 'Student Directory, QR ID Cards & Transfers',
     teachers: 'Faculty Directory & Attendance',
@@ -638,7 +747,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
     homework: 'Homework Assignments & Digital Grading',
     circulars: 'Circulars & Notice Management',
     leaves: 'Leave Management & Auto-Sync',
-    timetable: 'Weekly Timetable & Conflict Guard',
+    timetable: 'Mon–Sat Timetable (7 Periods · Conflict Guard)',
     exams: 'Examinations & PDF Report Cards',
     fees: 'Fee Collection, Installments & Payment Gateway',
     notifications: 'Automated Notification Center',
@@ -1080,17 +1189,36 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {pageTitleMap[activeTab] || 'Dashboard'}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {activeSchoolName} · Academic Year {activeSchoolObj?.academicYear || schoolSettings?.academicYear || '2026–2027'}
-            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {pageTitleMap[activeTab] || 'Dashboard'}
+              </h1>
+              {demoRecordExists && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold tracking-wider uppercase text-amber-600 dark:text-amber-300">
+                  DEMO DATA ACTIVE
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              {isStaff && (
+                <button
+                  type="button"
+                  onClick={handleSeedCurrentSchoolDemo}
+                  className="px-2.5 py-1 rounded-lg border border-indigo-400/35 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold transition-colors"
+                >
+                  Sync Demo Data
+                </button>
+              )}
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {activeSchoolName} · Academic Year {activeSchoolObj?.academicYear || schoolSettings?.academicYear || '2026–2027'}
+              </p>
+            </div>
           </div>
 
           {activeTab === 'parent_portal' && (
             <ParentPortalView
-              students={students}
+              schoolName={activeSchoolName}
+              students={previewScopedStudents}
               attendance={attendance}
               examResults={examResults}
               circulars={circulars}
@@ -1109,6 +1237,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
             <AdminDashboardView
               students={effectiveStudents}
               teachers={teachers}
+              teacherAttendance={teacherAttendance}
               classes={classes}
               attendance={attendance}
               fees={fees}
@@ -1141,8 +1270,10 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'analytics' && isStaff && (
             <SmartAnalyticsView
+              schoolName={activeSchoolName}
               students={effectiveStudents}
               teachers={teachers}
+              teacherAttendance={teacherAttendance}
               classes={classes}
               attendance={attendance}
               fees={fees}
@@ -1157,8 +1288,10 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'ai_assistant' && (
             <AiAssistantView
+              schoolName={activeSchoolName}
               students={effectiveStudents}
               teachers={teachers}
+              teacherAttendance={teacherAttendance}
               classes={classes}
               attendance={attendance}
               fees={fees}
@@ -1169,9 +1302,32 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
             />
           )}
 
+          {activeTab === 'ai_tools' && (
+            <NexaToolsView userName={actor.name} />
+          )}
+
+          {activeTab === 'smart_learning' && (
+            <SmartLearningView
+              schoolName={activeSchoolName}
+              classes={classes}
+              chapters={learningChapters}
+              materials={studyMaterials}
+              quizzes={onlineQuizzes}
+              quizAttempts={quizAttempts}
+              progressRecords={studentProgress}
+              homework={homework}
+              examResults={examResults}
+              canManage={isStaff}
+              userRole={effectiveRole}
+              actor={actor}
+              onNavigate={setActiveTab}
+            />
+          )}
+
           {activeTab === 'attendance' && (
             <AttendanceView
-              students={effectiveStudents}
+              schoolName={activeSchoolName}
+              students={previewScopedStudents}
               classes={classes}
               attendance={attendance}
               qrSessions={qrSessions}
@@ -1201,7 +1357,9 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'teachers' && isStaff && (
             <TeachersView
+              schoolName={activeSchoolName}
               teachers={teachers}
+              teacherAttendance={teacherAttendance}
               classes={classes}
               isAdmin={isAdmin}
               actor={actor}
@@ -1266,6 +1424,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'exams' && (
             <ExamsView
+              schoolName={activeSchoolName}
               exams={exams}
               examResults={examResults}
               classes={classes}
@@ -1278,6 +1437,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'fees' && (
             <FeesView
+              schoolName={activeSchoolName}
               fees={fees}
               feeCategories={feeCategories}
               students={effectiveStudents}
@@ -1288,6 +1448,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'notifications' && (
             <NotificationsView
+              schoolName={activeSchoolName}
               notifications={notifications}
               canBroadcast={isStaff}
               actorUid={actor.uid}
@@ -1311,6 +1472,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
               routes={transportRoutes}
               students={effectiveStudents}
               canManage={canTransport}
+              actor={actor}
             />
           )}
 
@@ -1330,6 +1492,7 @@ export function DashboardShell({ onBackToSite }: DashboardShellProps) {
 
           {activeTab === 'settings' && (
             <SettingsView
+              schoolName={activeSchoolName}
               settings={schoolSettings}
               teachers={teachers}
               activities={activities}

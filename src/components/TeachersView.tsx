@@ -32,19 +32,23 @@ import {
   CartesianGrid,
   Legend,
 } from 'recharts';
-import { Teacher, SchoolClass } from '../types';
+import { Teacher, TeacherAttendanceRecord, SchoolClass } from '../types';
 import {
   createOrUpdateTeacher,
   deleteTeacherRecord,
+  getActiveTenantSchoolId,
+  saveTeacherAttendanceBatch,
   updateTeacherAttendanceStatus,
   updateTeacherPhoto,
 } from '../lib/firestoreService';
-import { seedDemoTeacherAttendance } from '../lib/schoolSeed';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 import { ProfilePhotoPicker, TEACHER_PLACEHOLDER_AVATARS } from './ProfilePhotoPicker';
 
 interface TeachersViewProps {
+  schoolName?: string;
   teachers: Teacher[];
+  teacherAttendance: TeacherAttendanceRecord[];
   classes: SchoolClass[];
   isAdmin: boolean;
   actor: { uid: string; name: string; role: string };
@@ -52,8 +56,25 @@ interface TeachersViewProps {
 
 type AttendanceFilter = 'all' | 'present' | 'absent' | 'on_leave';
 
-export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersViewProps) {
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function TeachersView({
+  schoolName = 'RMSA Government School Hunsikatte',
+  teachers,
+  teacherAttendance,
+  classes,
+  isAdmin,
+  actor,
+}: TeachersViewProps) {
   const { showToast } = useToast();
+  const todayIso = useMemo(() => getLocalTodayIso(), []);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalTodayIso());
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Teacher | null>(null);
   const [selectedTeacher, setSelectedTeacher] = useState<Teacher | null>(null);
@@ -69,6 +90,9 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [qualification, setQualification] = useState('M.Sc., B.Ed.');
+  const [designation, setDesignation] = useState('Assistant Teacher');
+  const [joiningDate, setJoiningDate] = useState(() => getLocalTodayIso());
+  const [salaryAmount, setSalaryAmount] = useState('46000');
   const [subjectsText, setSubjectsText] = useState('Mathematics, Science');
   const [assignedClasses, setAssignedClasses] = useState<string[]>([]);
   const [attendanceStatus, setAttendanceStatus] = useState<'present' | 'absent' | 'on_leave'>('present');
@@ -81,21 +105,95 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
   const [quickPhotoUrl, setQuickPhotoUrl] = useState(TEACHER_PLACEHOLDER_AVATARS[0].url);
   const [savingQuickPhoto, setSavingQuickPhoto] = useState(false);
 
+  const statusForSelectedDateMap = useMemo(() => {
+    const map = new Map<string, 'present' | 'absent' | 'on_leave'>();
+    teacherAttendance
+      .filter((r) => r.date === selectedDate)
+      .forEach((r) => map.set(r.teacherId, r.status));
+    return map;
+  }, [teacherAttendance, selectedDate]);
+
+  const getTeacherStatusForDate = (t: Teacher): 'present' | 'absent' | 'on_leave' => {
+    return statusForSelectedDateMap.get(t.id) ?? t.attendanceStatus;
+  };
+
   const counts = useMemo(() => {
-    const present = teachers.filter((t) => t.attendanceStatus === 'present').length;
-    const absent = teachers.filter((t) => t.attendanceStatus === 'absent').length;
-    const onLeave = teachers.filter((t) => t.attendanceStatus === 'on_leave').length;
+    let present = 0;
+    let absent = 0;
+    let onLeave = 0;
+    teachers.forEach((t) => {
+      const st = statusForSelectedDateMap.get(t.id) ?? t.attendanceStatus;
+      if (st === 'present') present++;
+      else if (st === 'absent') absent++;
+      else onLeave++;
+    });
     return { total: teachers.length, present, absent, onLeave };
-  }, [teachers]);
+  }, [teachers, statusForSelectedDateMap]);
 
   const statusChartData = useMemo(
     () => [
-      { name: 'Present Today', value: counts.present, color: '#10b981' },
-      { name: 'Absent Today', value: counts.absent, color: '#f43f5e' },
+      { name: 'Present', value: counts.present, color: '#10b981' },
+      { name: 'Absent', value: counts.absent, color: '#f43f5e' },
       { name: 'On Leave', value: counts.onLeave, color: '#f59e0b' },
     ],
     [counts]
   );
+
+  const teacherAttendanceTrend = useMemo(() => {
+    const todayLivePresent = teachers.filter((t) => t.attendanceStatus === 'present').length;
+    const todayLiveAbsent = teachers.filter((t) => t.attendanceStatus === 'absent').length;
+    const todayLiveLeave = teachers.filter((t) => t.attendanceStatus === 'on_leave').length;
+
+    const days: Array<{ date: string; label: string; present: number; absent: number; onLeave: number }> = [];
+    for (let offset = 13; offset >= 0; offset--) {
+      const d = new Date();
+      d.setDate(d.getDate() - offset);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const dayRecords = teacherAttendance.filter((r) => r.date === iso);
+      const presentCount =
+        dayRecords.length > 0
+          ? dayRecords.filter((r) => r.status === 'present').length
+          : offset === 0
+          ? todayLivePresent
+          : 0;
+      const absentCount =
+        dayRecords.length > 0
+          ? dayRecords.filter((r) => r.status === 'absent').length
+          : offset === 0
+          ? todayLiveAbsent
+          : 0;
+      const leaveCount =
+        dayRecords.length > 0
+          ? dayRecords.filter((r) => r.status === 'on_leave').length
+          : offset === 0
+          ? todayLiveLeave
+          : 0;
+      days.push({
+        date: iso,
+        label: iso.slice(5),
+        present: presentCount,
+        absent: absentCount,
+        onLeave: leaveCount,
+      });
+    }
+    return days;
+  }, [teacherAttendance, teachers]);
+
+  const teacherRateMap = useMemo(() => {
+    const map = new Map<string, number>();
+    teachers.forEach((t) => {
+      const recs = teacherAttendance.filter((r) => r.teacherId === t.id);
+      if (recs.length === 0) {
+        map.set(t.id, t.attendanceStatus === 'present' ? 100 : 0);
+      } else {
+        const present = recs.filter((r) => r.status === 'present').length;
+        map.set(t.id, Math.round((present / recs.length) * 100));
+      }
+    });
+    return map;
+  }, [teachers, teacherAttendance]);
 
   const loadChartData = useMemo(
     () =>
@@ -110,7 +208,8 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
   const filteredTeachers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return teachers.filter((t) => {
-      if (statusFilter !== 'all' && t.attendanceStatus !== statusFilter) return false;
+      const st = statusForSelectedDateMap.get(t.id) ?? t.attendanceStatus;
+      if (statusFilter !== 'all' && st !== statusFilter) return false;
       if (!q) return true;
       return (
         t.fullName.toLowerCase().includes(q) ||
@@ -119,15 +218,21 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
         (t.assignedClasses || []).some((c) => c.toLowerCase().includes(q))
       );
     });
-  }, [teachers, statusFilter, searchQuery]);
+  }, [teachers, statusFilter, searchQuery, statusForSelectedDateMap]);
 
   const openAdd = () => {
+    const codePrefix = schoolName.toLowerCase().includes('hunsikatte')
+      ? 'RMSA'
+      : (schoolName.match(/\b[A-Z]/g) || ['S', 'C', 'H']).join('').slice(0, 4) || 'SCH';
     setEditing(null);
-    setEmployeeCode(`RMSA-T${101 + teachers.length}`);
+    setEmployeeCode(`${codePrefix}-T${101 + teachers.length}`);
     setFullName('');
     setEmail('');
     setPhone('+91 98450 00000');
     setQualification('M.Sc., B.Ed.');
+    setDesignation('Assistant Teacher');
+    setJoiningDate(getLocalTodayIso());
+    setSalaryAmount('46000');
     setSubjectsText('Mathematics');
     setAssignedClasses(classes[0] ? [classes[0].name] : []);
     setAttendanceStatus('present');
@@ -146,6 +251,9 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
     setEmail(t.email);
     setPhone(t.phone || '');
     setQualification(t.qualification || '');
+    setDesignation(t.designation || 'Assistant Teacher');
+    setJoiningDate(t.joiningDate || getLocalTodayIso());
+    setSalaryAmount(String(t.salaryAmount ?? 46000));
     setSubjectsText((t.subjects || []).join(', '));
     setAssignedClasses(t.assignedClasses || []);
     setAttendanceStatus(t.attendanceStatus);
@@ -174,6 +282,9 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
           email,
           phone,
           qualification,
+          designation,
+          joiningDate,
+          salaryAmount: Number(salaryAmount) || 46000,
           subjects: subjectsText
             .split(',')
             .map((s) => s.trim())
@@ -219,12 +330,17 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
     teacher: Teacher,
     nextStatus: 'present' | 'absent' | 'on_leave'
   ) => {
-    if (teacher.attendanceStatus === nextStatus) return;
+    const currentStatus = getTeacherStatusForDate(teacher);
+    if (currentStatus === nextStatus && statusForSelectedDateMap.has(teacher.id)) return;
     try {
-      await updateTeacherAttendanceStatus(teacher.id, teacher.fullName, nextStatus, actor);
+      await updateTeacherAttendanceStatus(teacher.id, teacher.fullName, nextStatus, actor, {
+        employeeCode: teacher.employeeCode,
+        schoolId: teacher.schoolId,
+        date: selectedDate,
+      });
       showToast(
         'Faculty Attendance Updated',
-        `${teacher.fullName} marked ${nextStatus.replace('_', ' ')}.`,
+        `${teacher.fullName} marked ${nextStatus.replace('_', ' ')} for ${selectedDate}.`,
         'success'
       );
     } catch (err) {
@@ -232,13 +348,40 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
     }
   };
 
+  const handleMarkAllTeachersPresent = async () => {
+    if (teachers.length === 0) return;
+    setSaving(true);
+    try {
+      await saveTeacherAttendanceBatch({
+        date: selectedDate,
+        entries: teachers.map((t) => ({
+          teacher: t,
+          status: 'present',
+          remarks: 'Bulk present roll call',
+        })),
+        actor,
+      });
+      showToast('Faculty Roll Saved', `Marked all ${teachers.length} teachers Present for ${selectedDate}.`, 'success');
+    } catch (err) {
+      showToast('Bulk Update Failed', err instanceof Error ? err.message : 'Unable to save roll.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleLoadDemoAttendance = async () => {
     setSeedingDemo(true);
     try {
-      const updated = await seedDemoTeacherAttendance();
+      const updated = await seedActiveTenantDemoData(
+        getActiveTenantSchoolId(),
+        actor.uid,
+        actor.name
+      );
       showToast(
-        'Faculty Attendance Demo Loaded',
-        `${updated} faculty records synced with live Present, Absent & On-Leave data.`,
+        'Faculty & 14-Day Attendance Demo Loaded',
+        updated > 0
+          ? `Synced ${updated} demo records including 14-day Faculty & Student attendance history.`
+          : 'Faculty roster & 14-day attendance trends are already up to date.',
         'success'
       );
     } catch (err) {
@@ -313,7 +456,9 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
 
         <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Present Today</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {selectedDate === todayIso ? 'Present Today' : `Present (${selectedDate})`}
+            </p>
             <p className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
               {counts.present}
             </p>
@@ -325,7 +470,9 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
 
         <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Absent Today</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {selectedDate === todayIso ? 'Absent Today' : `Absent (${selectedDate})`}
+            </p>
             <p className="font-mono text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
               {counts.absent}
             </p>
@@ -348,61 +495,91 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
         </div>
       </div>
 
-      {/* Live Faculty Attendance & Teaching Load Graphs */}
+      {/* Live Faculty Attendance & 14-Day Trend Graphs */}
       {teachers.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5">
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2">
-                <PieIcon className="w-4 h-4 text-emerald-500" />
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  Live Faculty Attendance Split
-                </h3>
-              </div>
-              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                {counts.total > 0 ? Math.round((counts.present / counts.total) * 100) : 0}% Present
-              </span>
-            </div>
-            <div className="h-52">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={statusChartData}
-                    dataKey="value"
-                    nameKey="name"
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={52}
-                    outerRadius={80}
-                    paddingAngle={3}
-                  >
-                    {statusChartData.map((item) => (
-                      <Cell key={item.name} fill={item.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-              {statusChartData.map((d) => (
-                <div
-                  key={d.name}
-                  className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-white/5"
-                >
-                  <span className="truncate text-slate-600 dark:text-slate-300">{d.name.split(' ')[0]}</span>
-                  <span className="font-mono font-bold tabular-nums" style={{ color: d.color }}>
-                    {d.value}
-                  </span>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <PieIcon className="w-4 h-4 text-emerald-500" />
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    Faculty Split ({selectedDate})
+                  </h3>
                 </div>
-              ))}
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {counts.total > 0 ? Math.round((counts.present / counts.total) * 100) : 0}% Present
+                </span>
+              </div>
+              <div className="h-52">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={statusChartData}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={52}
+                      outerRadius={80}
+                      paddingAngle={3}
+                    >
+                      {statusChartData.map((item) => (
+                        <Cell key={item.name} fill={item.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                {statusChartData.map((d) => (
+                  <div
+                    key={d.name}
+                    className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-white/5"
+                  >
+                    <span className="truncate text-slate-600 dark:text-slate-300">{d.name}</span>
+                    <span className="font-mono font-bold tabular-nums" style={{ color: d.color }}>
+                      {d.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-indigo-500" />
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    14-Day Faculty Attendance History (Present · Absent · On Leave)
+                  </h3>
+                </div>
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {teacherAttendance.length} logged days
+                </span>
+              </div>
+              <div className="h-60">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={teacherAttendanceTrend}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="present" name="Present" stackId="a" fill="#10b981" />
+                    <Bar dataKey="onLeave" name="On Leave" stackId="a" fill="#f59e0b" />
+                    <Bar dataKey="absent" name="Absent" stackId="a" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 
-          <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5">
+          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-indigo-500" />
+                <BarChart3 className="w-4 h-4 text-teal-500" />
                 <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                   Faculty Timetable &amp; Class Load
                 </h3>
@@ -411,7 +588,7 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
                 {teachers.length} Faculty
               </span>
             </div>
-            <div className="h-60">
+            <div className="h-48">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={loadChartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" opacity={0.18} />
@@ -428,7 +605,7 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
         </div>
       )}
 
-      {/* Filter Tabs + Search Bar */}
+      {/* Filter Tabs + Date Picker + Search Bar */}
       <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-xs">
           {[
@@ -452,15 +629,34 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
           ))}
         </div>
 
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end">
           <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter by teacher name, code, or subject..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            type="date"
+            aria-label="Teacher attendance date"
+            value={selectedDate}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs font-mono"
           />
+          {isAdmin && teachers.length > 0 && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleMarkAllTeachersPresent}
+              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap"
+            >
+              Mark All Present
+            </button>
+          )}
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter teacher, code, subject..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
         </div>
       </div>
 
@@ -468,6 +664,8 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {filteredTeachers.map((t) => {
           const canToggleStatus = isAdmin || t.userId === actor.uid;
+          const dateStatus = getTeacherStatusForDate(t);
+          const rate14d = teacherRateMap.get(t.id) ?? 100;
           return (
             <div
               key={t.id}
@@ -571,23 +769,28 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
               <div className="pt-3 border-t border-slate-100 dark:border-white/10 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Today&apos;s Status:
+                    {selectedDate === todayIso ? 'Today’s Status:' : `Status (${selectedDate}):`}
                   </span>
-                  <span
-                    className={`text-xs font-semibold ${
-                      t.attendanceStatus === 'present'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : t.attendanceStatus === 'absent'
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {t.attendanceStatus === 'present'
-                      ? 'Present'
-                      : t.attendanceStatus === 'absent'
-                      ? 'Absent'
-                      : 'On Leave'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-mono text-[10px] font-semibold">
+                      {rate14d}% 14d
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        dateStatus === 'present'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : dateStatus === 'absent'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {dateStatus === 'present'
+                        ? 'Present'
+                        : dateStatus === 'absent'
+                        ? 'Absent'
+                        : 'On Leave'}
+                    </span>
+                  </div>
                 </div>
 
                 {canToggleStatus && (
@@ -599,7 +802,7 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
                         { id: 'on_leave', label: 'Leave', activeCls: 'bg-amber-500 text-white border-amber-500' },
                       ] as const
                     ).map((opt) => {
-                      const active = t.attendanceStatus === opt.id;
+                      const active = dateStatus === opt.id;
                       return (
                         <button
                           key={opt.id}
@@ -790,6 +993,38 @@ export function TeachersView({ teachers, classes, isAdmin, actor }: TeachersView
                     value={subjectsText}
                     onChange={(e) => setSubjectsText(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Designation</label>
+                  <input
+                    type="text"
+                    value={designation}
+                    onChange={(e) => setDesignation(e.target.value)}
+                    placeholder="Senior Lecturer"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Joining Date</label>
+                  <input
+                    type="date"
+                    value={joiningDate}
+                    onChange={(e) => setJoiningDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Monthly Salary (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={salaryAmount}
+                    onChange={(e) => setSalaryAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-sm"
                   />
                 </div>
               </div>

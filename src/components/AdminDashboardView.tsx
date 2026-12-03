@@ -45,6 +45,7 @@ import {
   NotificationItem,
   ActivityLog,
   ExamResult,
+  TeacherAttendanceRecord,
 } from '../types';
 
 interface AdminDashboardViewProps {
@@ -52,6 +53,7 @@ interface AdminDashboardViewProps {
   teachers: Teacher[];
   classes: SchoolClass[];
   attendance: AttendanceRecord[];
+  teacherAttendance?: TeacherAttendanceRecord[];
   fees: FeeInvoice[];
   examResults?: ExamResult[];
   notifications: NotificationItem[];
@@ -87,6 +89,7 @@ export function AdminDashboardView({
   teachers,
   classes,
   attendance,
+  teacherAttendance = [],
   fees,
   examResults = [],
   notifications,
@@ -101,6 +104,8 @@ export function AdminDashboardView({
   onNavigate,
 }: AdminDashboardViewProps) {
   const [timeframe, setTimeframe] = useState<'daily' | 'weekly' | 'monthly' | 'annual'>('daily');
+  const [trendMode, setTrendMode] = useState<'rates' | 'counts'>('rates');
+  const [facultyChartView, setFacultyChartView] = useState<'history' | 'today'>('history');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [seeding, setSeeding] = useState(false);
@@ -111,6 +116,15 @@ export function AdminDashboardView({
 
   const today = getTodayStr();
 
+  const hasDemoData = useMemo(
+    () =>
+      students.some((s) => s.isDemo) ||
+      teachers.some((t) => t.isDemo) ||
+      attendance.some((a) => a.isDemo) ||
+      teacherAttendance.some((ta) => ta.isDemo),
+    [students, teachers, attendance, teacherAttendance]
+  );
+
   const filteredAttendance = useMemo(() => {
     return attendance.filter((rec) => {
       if (dateFrom && rec.date < dateFrom) return false;
@@ -118,6 +132,14 @@ export function AdminDashboardView({
       return true;
     });
   }, [attendance, dateFrom, dateTo]);
+
+  const filteredTeacherAttendance = useMemo(() => {
+    return teacherAttendance.filter((rec) => {
+      if (dateFrom && rec.date < dateFrom) return false;
+      if (dateTo && rec.date > dateTo) return false;
+      return true;
+    });
+  }, [teacherAttendance, dateFrom, dateTo]);
 
   const metrics = useMemo(() => {
     const todayEntries = attendance.filter((a) => a.date === today);
@@ -189,99 +211,122 @@ export function AdminDashboardView({
     return sorted.length >= 2 ? sorted : [{ x: 'Base', y: students.length }, { x: 'Now', y: students.length }];
   }, [classes, students]);
 
-  // Daily / Weekly / Monthly / Annual Attendance Graph computed from filtered real Firestore attendance records
+  // Daily / Weekly / Monthly / Annual Attendance Graph computed from filtered student + teacher attendance logs
   const trendData = useMemo(() => {
-    const byDate = new Map<string, { present: number; absent: number; late: number }>();
+    const byDate = new Map<
+      string,
+      { present: number; absent: number; late: number; tPresent: number; tAbsent: number; tLeave: number }
+    >();
     for (const rec of filteredAttendance) {
-      const current = byDate.get(rec.date) || { present: 0, absent: 0, late: 0 };
+      const current = byDate.get(rec.date) || {
+        present: 0,
+        absent: 0,
+        late: 0,
+        tPresent: 0,
+        tAbsent: 0,
+        tLeave: 0,
+      };
       if (rec.status === 'present' || rec.status === 'half_day') current.present += 1;
       else if (rec.status === 'absent' || rec.status === 'on_leave') current.absent += 1;
       else current.late += 1;
       byDate.set(rec.date, current);
     }
 
+    for (const trec of filteredTeacherAttendance) {
+      const current = byDate.get(trec.date) || {
+        present: 0,
+        absent: 0,
+        late: 0,
+        tPresent: 0,
+        tAbsent: 0,
+        tLeave: 0,
+      };
+      if (trec.status === 'present') current.tPresent += 1;
+      else if (trec.status === 'on_leave') current.tLeave += 1;
+      else current.tAbsent += 1;
+      byDate.set(trec.date, current);
+    }
+
     const sortedDates = Array.from(byDate.keys()).sort();
 
+    const makePoint = (
+      label: string,
+      v: { present: number; absent: number; late: number; tPresent: number; tAbsent: number; tLeave: number }
+    ) => {
+      const sTotal = v.present + v.absent + v.late;
+      const tTotal = v.tPresent + v.tAbsent + v.tLeave;
+      return {
+        label,
+        present: v.present + v.late,
+        absent: v.absent,
+        teacherPresent: v.tPresent,
+        teacherAbsent: v.tAbsent + v.tLeave,
+        rate: sTotal > 0 ? Math.round(((v.present + v.late) / sTotal) * 100) : 0,
+        teacherRate: tTotal > 0 ? Math.round((v.tPresent / tTotal) * 100) : 0,
+      };
+    };
+
     if (timeframe === 'daily') {
-      return sortedDates.slice(-14).map((d) => {
-        const v = byDate.get(d)!;
-        const total = v.present + v.absent + v.late || 1;
-        return {
-          label: d.slice(5),
-          present: v.present,
-          absent: v.absent,
-          rate: Math.round(((v.present + v.late) / total) * 100),
-        };
-      });
+      return sortedDates.slice(-14).map((d) => makePoint(d.slice(5), byDate.get(d)!));
     }
 
     if (timeframe === 'weekly') {
-      const weeks: { label: string; present: number; absent: number; rate: number }[] = [];
+      const weeks: ReturnType<typeof makePoint>[] = [];
       for (let i = 0; i < sortedDates.length; i += 7) {
         const chunk = sortedDates.slice(i, i + 7);
-        let p = 0;
-        let a = 0;
-        let l = 0;
+        const agg = { present: 0, absent: 0, late: 0, tPresent: 0, tAbsent: 0, tLeave: 0 };
         chunk.forEach((d) => {
           const v = byDate.get(d)!;
-          p += v.present;
-          a += v.absent;
-          l += v.late;
+          agg.present += v.present;
+          agg.absent += v.absent;
+          agg.late += v.late;
+          agg.tPresent += v.tPresent;
+          agg.tAbsent += v.tAbsent;
+          agg.tLeave += v.tLeave;
         });
-        const total = p + a + l || 1;
-        weeks.push({
-          label: `Wk ${Math.floor(i / 7) + 1}`,
-          present: p,
-          absent: a,
-          rate: Math.round(((p + l) / total) * 100),
-        });
+        weeks.push(makePoint(`Wk ${Math.floor(i / 7) + 1}`, agg));
       }
       return weeks;
     }
 
     if (timeframe === 'monthly') {
-      const byMonth = new Map<string, { present: number; absent: number; late: number }>();
+      const byMonth = new Map<
+        string,
+        { present: number; absent: number; late: number; tPresent: number; tAbsent: number; tLeave: number }
+      >();
       for (const d of sortedDates) {
         const mKey = d.slice(0, 7);
         const v = byDate.get(d)!;
-        const cur = byMonth.get(mKey) || { present: 0, absent: 0, late: 0 };
+        const cur = byMonth.get(mKey) || { present: 0, absent: 0, late: 0, tPresent: 0, tAbsent: 0, tLeave: 0 };
         cur.present += v.present;
         cur.absent += v.absent;
         cur.late += v.late;
+        cur.tPresent += v.tPresent;
+        cur.tAbsent += v.tAbsent;
+        cur.tLeave += v.tLeave;
         byMonth.set(mKey, cur);
       }
-      return Array.from(byMonth.entries()).map(([m, v]) => {
-        const total = v.present + v.absent + v.late || 1;
-        return {
-          label: m,
-          present: v.present,
-          absent: v.absent,
-          rate: Math.round(((v.present + v.late) / total) * 100),
-        };
-      });
+      return Array.from(byMonth.entries()).map(([m, v]) => makePoint(m, v));
     }
 
-    // Annual grouping
-    const byYear = new Map<string, { present: number; absent: number; late: number }>();
+    const byYear = new Map<
+      string,
+      { present: number; absent: number; late: number; tPresent: number; tAbsent: number; tLeave: number }
+    >();
     for (const d of sortedDates) {
       const yKey = d.slice(0, 4);
       const v = byDate.get(d)!;
-      const cur = byYear.get(yKey) || { present: 0, absent: 0, late: 0 };
+      const cur = byYear.get(yKey) || { present: 0, absent: 0, late: 0, tPresent: 0, tAbsent: 0, tLeave: 0 };
       cur.present += v.present;
       cur.absent += v.absent;
       cur.late += v.late;
+      cur.tPresent += v.tPresent;
+      cur.tAbsent += v.tAbsent;
+      cur.tLeave += v.tLeave;
       byYear.set(yKey, cur);
     }
-    return Array.from(byYear.entries()).map(([yr, v]) => {
-      const total = v.present + v.absent + v.late || 1;
-      return {
-        label: yr,
-        present: v.present,
-        absent: v.absent,
-        rate: Math.round(((v.present + v.late) / total) * 100),
-      };
-    });
-  }, [filteredAttendance, timeframe]);
+    return Array.from(byYear.entries()).map(([yr, v]) => makePoint(yr, v));
+  }, [filteredAttendance, filteredTeacherAttendance, timeframe]);
 
   // Class-wise attendance comparison with avatar badges & SVG gradients
   const classComparisonData = useMemo(() => {
@@ -339,11 +384,25 @@ export function AdminDashboardView({
       });
   }, [classes, students, fees]);
 
-  // Faculty Live Attendance Mix
+  // Faculty Live Attendance Mix + 14-Day Trend
   const facultyStatusMetrics = useMemo(() => {
     const present = teachers.filter((t) => t.attendanceStatus === 'present').length;
     const absent = teachers.filter((t) => t.attendanceStatus === 'absent').length;
     const onLeave = teachers.filter((t) => t.attendanceStatus === 'on_leave').length;
+
+    const historyMap = new Map<string, { date: string; present: number; absent: number; onLeave: number }>();
+    for (const rec of filteredTeacherAttendance) {
+      const cur = historyMap.get(rec.date) || { date: rec.date, present: 0, absent: 0, onLeave: 0 };
+      if (rec.status === 'present') cur.present += 1;
+      else if (rec.status === 'on_leave') cur.onLeave += 1;
+      else cur.absent += 1;
+      historyMap.set(rec.date, cur);
+    }
+    const history = Array.from(historyMap.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-14)
+      .map((h) => ({ ...h, label: h.date.slice(5) }));
+
     return {
       present,
       absent,
@@ -353,8 +412,9 @@ export function AdminDashboardView({
         { status: 'Absent', count: absent, fill: '#f43f5e' },
         { status: 'On Leave', count: onLeave, fill: '#f59e0b' },
       ],
+      history,
     };
-  }, [teachers]);
+  }, [teachers, filteredTeacherAttendance]);
 
   const handleSeedClick = async () => {
     setSeeding(true);
@@ -508,6 +568,11 @@ export function AdminDashboardView({
             <Building2 className="w-4 h-4 text-indigo-400" />
             {schoolName}
           </span>
+          {hasDemoData && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-300 text-[10px] font-bold tracking-wide">
+              DEMO DATA
+            </span>
+          )}
           {totalSchoolsCount > 1 && (
             <button
               type="button"
@@ -791,27 +856,45 @@ export function AdminDashboardView({
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Attendance Analytics
+                Students &amp; Faculty Attendance Analytics
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Real-time present &amp; absent trends computed from Firestore logs
+                Real-time student and teacher attendance trends from Firestore logs
               </p>
             </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
-              {(['daily', 'weekly', 'monthly', 'annual'] as const).map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => setTimeframe(tf)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
-                    timeframe === tf
-                      ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tf}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+                {(['rates', 'counts'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setTrendMode(m)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                      trendMode === m
+                        ? 'bg-white dark:bg-teal-600 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {m === 'rates' ? 'Rate %' : 'Counts'}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+                {(['daily', 'weekly', 'monthly', 'annual'] as const).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setTimeframe(tf)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                      timeframe === tf
+                        ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tf}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -835,8 +918,12 @@ export function AdminDashboardView({
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.15)" />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                  <YAxis
+                    domain={trendMode === 'rates' ? [0, 100] : ['auto', 'auto']}
+                    tick={{ fontSize: 11, fill: '#94a3b8' }}
+                  />
                   <Tooltip
+                    formatter={(val, name) => [trendMode === 'rates' ? `${val}%` : val, name]}
                     contentStyle={{
                       backgroundColor: '#0f172a',
                       border: '1px solid rgba(255,255,255,0.12)',
@@ -845,24 +932,59 @@ export function AdminDashboardView({
                       fontSize: '12px',
                     }}
                   />
-                  <Area
-                    type="monotone"
-                    dataKey="present"
-                    name="Present"
-                    stroke="#2dd4bf"
-                    strokeWidth={2.5}
-                    fillOpacity={1}
-                    fill="url(#presentGrad)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="absent"
-                    name="Absent"
-                    stroke="#f472b6"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#absentGrad)"
-                  />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  {trendMode === 'rates' ? (
+                    <>
+                      <Area
+                        type="monotone"
+                        dataKey="rate"
+                        name="Student Attendance %"
+                        stroke="#6366f1"
+                        strokeWidth={2.5}
+                        fillOpacity={1}
+                        fill="url(#absentGrad)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="teacherRate"
+                        name="Faculty Attendance %"
+                        stroke="#2dd4bf"
+                        strokeWidth={2.5}
+                        fillOpacity={1}
+                        fill="url(#presentGrad)"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Area
+                        type="monotone"
+                        dataKey="present"
+                        name="Students Present"
+                        stroke="#2dd4bf"
+                        strokeWidth={2.5}
+                        fillOpacity={1}
+                        fill="url(#presentGrad)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="absent"
+                        name="Students Absent"
+                        stroke="#f472b6"
+                        strokeWidth={2}
+                        fillOpacity={1}
+                        fill="url(#absentGrad)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="teacherPresent"
+                        name="Teachers Present"
+                        stroke="#6366f1"
+                        strokeWidth={2}
+                        fillOpacity={0.2}
+                        fill="#6366f1"
+                      />
+                    </>
+                  )}
                 </AreaChart>
               </ResponsiveContainer>
             )}
@@ -982,28 +1104,77 @@ export function AdminDashboardView({
         </div>
 
         <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Faculty Attendance Status
+                Faculty Attendance Graph
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {facultyStatusMetrics.present} Present · {facultyStatusMetrics.absent} Absent · {facultyStatusMetrics.onLeave} On Leave
+                Today: {facultyStatusMetrics.present} Present · {facultyStatusMetrics.absent} Absent · {facultyStatusMetrics.onLeave} Leave
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('teachers')}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5"
-            >
-              Manage Staff
-            </button>
+            <div className="flex items-center gap-1.5">
+              {facultyStatusMetrics.history.length > 0 && (
+                <div className="flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setFacultyChartView('history')}
+                    className={`px-2 py-1 rounded-md font-semibold ${
+                      facultyChartView === 'history'
+                        ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    14-Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFacultyChartView('today')}
+                    className={`px-2 py-1 rounded-md font-semibold ${
+                      facultyChartView === 'today'
+                        ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Today
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('teachers')}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                Manage Staff
+              </button>
+            </div>
           </div>
           <div className="h-56 w-full">
             {teachers.length === 0 ? (
               <div className="h-full flex items-center justify-center text-sm text-slate-500">
                 No faculty records synced yet.
               </div>
+            ) : facultyChartView === 'history' && facultyStatusMetrics.history.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={facultyStatusMetrics.history} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.14)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#94a3b8' }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      borderRadius: '10px',
+                      color: '#f8fafc',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="present" name="Present" stackId="fac" fill="#10b981" />
+                  <Bar dataKey="onLeave" name="On Leave" stackId="fac" fill="#f59e0b" />
+                  <Bar dataKey="absent" name="Absent" stackId="fac" fill="#f43f5e" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={facultyStatusMetrics.chart} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>

@@ -16,8 +16,10 @@ import {
   BookOpen,
   Trash2,
   GraduationCap,
+  Wrench,
 } from 'lucide-react';
 import { NovaChatPanel } from './NovaChatPanel';
+import { NexaToolsView } from './NexaToolsView';
 import {
   AttendanceRecord,
   ExamResult,
@@ -25,14 +27,17 @@ import {
   SchoolClass,
   Student,
   Teacher,
+  TeacherAttendanceRecord,
   UserRole,
 } from '../types';
 import { useToast } from '../context/ToastContext';
 import { dispatchNotification, logActivity } from '../lib/firestoreService';
 
 interface AiAssistantViewProps {
+  schoolName?: string;
   students: Student[];
   teachers: Teacher[];
+  teacherAttendance?: TeacherAttendanceRecord[];
   classes: SchoolClass[];
   attendance: AttendanceRecord[];
   fees: FeeInvoice[];
@@ -66,8 +71,10 @@ interface StudyNote {
 }
 
 export function AiAssistantView({
+  schoolName,
   students,
   teachers,
+  teacherAttendance = [],
   classes,
   attendance,
   fees,
@@ -77,9 +84,10 @@ export function AiAssistantView({
   actor,
 }: AiAssistantViewProps) {
   const { showToast } = useToast();
+  const activeSchoolTitle = schoolName || 'RMSA Government School Hunsikatte';
 
-  // Primary hub view: Students & Parents start on Nova AI Chat; Staff can toggle between Nova AI and School Analytics AI
-  const [hubSection, setHubSection] = useState<'learning' | 'operations'>('learning');
+  // Primary hub view: All users get NEXA AI Chat & 12 AI Tools; Staff also get School Analytics AI
+  const [hubSection, setHubSection] = useState<'learning' | 'tools' | 'operations'>('learning');
 
   // Live Study Notebook (persisted per user in localStorage, editable live)
   const notesStorageKey = `rmsa_study_notes_${actor.uid}`;
@@ -193,12 +201,17 @@ export function AiAssistantView({
       examResults.length > 0
         ? Math.round(examResults.reduce((s, r) => s + r.percentage, 0) / examResults.length)
         : 0;
+    const teachersPresentCount = teachers.filter((t) => t.attendanceStatus === 'present').length;
+    const teachersAbsentOrLeaveCount = teachers.filter((t) => t.attendanceStatus !== 'present').length;
 
     return {
-      school: 'RMSA Government School Hunsikatte',
+      school: activeSchoolTitle,
       totals: {
         students: students.length,
         teachers: teachers.length,
+        teachersPresentCount,
+        teachersAbsentOrLeaveCount,
+        teacherAttendanceLogs: teacherAttendance.length,
         classes: classes.length,
         attendanceLogs: attendance.length,
         feeCollectedINR: feeCollected,
@@ -210,7 +223,7 @@ export function AiAssistantView({
       repeatedAbsenceStudents,
       recentDailyTrends,
     };
-  }, [isStaff, students, teachers, classes, attendance, fees, examResults]);
+  }, [isStaff, activeSchoolTitle, students, teachers, teacherAttendance, classes, attendance, fees, examResults]);
 
   const handleSaveReplyToNotes = (text: string, topic = 'General') => {
     const firstLine = text.split('\n')[0].replace(/[#*`]/g, '').trim().slice(0, 60);
@@ -405,28 +418,40 @@ export function AiAssistantView({
           <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
           <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 space-y-1">
             <p className="font-semibold">
-              Nova AI · Conversational Problem Solver &amp; Learning Companion
+              NEXA AI · Multilingual Conversational Assistant, Problem Solver &amp; 12 AI Tools
             </p>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Ask any question, solve math/science/coding problems step-by-step, or explore new ideas — never assigns official marks or disciplinary actions.
+              Chat in 20+ languages with voice, upload PDF/DOCX/images, or launch 12 specialized tools — never assigns official marks or disciplinary actions.
             </p>
           </div>
         </div>
 
-        {isStaff && (
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 text-xs shrink-0">
-            <button
-              type="button"
-              onClick={() => setHubSection('learning')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
-                hubSection === 'learning'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <GraduationCap className="w-3.5 h-3.5" />
-              Nova AI Chat
-            </button>
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => setHubSection('learning')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+              hubSection === 'learning'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            NEXA AI Chat
+          </button>
+          <button
+            type="button"
+            onClick={() => setHubSection('tools')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+              hubSection === 'tools'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            12 AI Tools
+          </button>
+          {isStaff && (
             <button
               type="button"
               onClick={() => setHubSection('operations')}
@@ -439,12 +464,12 @@ export function AiAssistantView({
               <FileBarChart className="w-3.5 h-3.5" />
               School Analytics AI
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* SECTION 1: NOVA AI CONVERSATION + LIVE STUDY NOTEBOOK (FOR ALL ROLES) */}
-      {(!isStaff || hubSection === 'learning') && (
+      {/* SECTION 1: NEXA AI CONVERSATION + LIVE STUDY NOTEBOOK (FOR ALL ROLES) */}
+      {hubSection === 'learning' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <div className="xl:col-span-8">
             <NovaChatPanel
@@ -539,6 +564,11 @@ export function AiAssistantView({
         </div>
       )}
 
+      {/* SECTION 1B: 12 AI TOOLS STUDIO */}
+      {hubSection === 'tools' && (
+        <NexaToolsView userName={actor.name} onSaveToNotes={handleSaveReplyToNotes} />
+      )}
+
       {/* SECTION 2: STAFF-ONLY SCHOOL ANALYTICS & SMART ALERTS */}
       {isStaff && hubSection === 'operations' && schoolContext && (
         <>
@@ -601,7 +631,7 @@ export function AiAssistantView({
               {reportBusy && (
                 <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
                   <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-                  <span>Analyzing RMSA Hunsikatte attendance records securely on server...</span>
+                  <span>Analyzing {activeSchoolTitle} attendance records securely on server...</span>
                 </div>
               )}
 

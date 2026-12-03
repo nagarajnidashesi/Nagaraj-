@@ -18,6 +18,7 @@ import {
   UserCheck,
   WifiOff,
   RefreshCw,
+  Database,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
@@ -33,11 +34,13 @@ import {
 import {
   closeQrSession,
   createQrSession,
+  getActiveTenantSchoolId,
   recordFaceVerifiedAttendance,
   saveAttendanceEntries,
   saveFaceTemplate,
   verifyAndMarkQrAttendance,
 } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import {
   captureFrameSignature,
   computeFrameMotionDelta,
@@ -48,6 +51,7 @@ import {
 import { useToast } from '../context/ToastContext';
 
 interface AttendanceViewProps {
+  schoolName?: string;
   students: Student[];
   classes: SchoolClass[];
   attendance: AttendanceRecord[];
@@ -77,6 +81,7 @@ function getTodayDate(): string {
 }
 
 export function AttendanceView({
+  schoolName = 'RMSA Government School Hunsikatte',
   students,
   classes,
   attendance,
@@ -154,6 +159,18 @@ export function AttendanceView({
   const [corrStatus, setCorrStatus] = useState<AttendanceStatus>('present');
   const [corrReason, setCorrReason] = useState('');
   const [corrSaving, setCorrSaving] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const activeQrClassId = classes.some((c) => c.id === qrClassId) ? qrClassId : classes[0]?.id || '';
+  const activeQrScannerStudentId = students.some((s) => s.id === qrScannerStudentId)
+    ? qrScannerStudentId
+    : students[0]?.id || '';
+  const activeFaceStudentId = students.some((s) => s.id === faceStudentId)
+    ? faceStudentId
+    : students[0]?.id || '';
+  const activeCorrStudentId = students.some((s) => s.id === corrStudentId)
+    ? corrStudentId
+    : students[0]?.id || '';
 
   const visibleStudents = useMemo(() => {
     return students.filter((s) => {
@@ -293,7 +310,7 @@ export function AttendanceView({
 
   // QR Session Generator
   const handleGenerateQr = async () => {
-    const cls = classes.find((c) => c.id === qrClassId) || classes[0];
+    const cls = classes.find((c) => c.id === activeQrClassId) || classes[0];
     if (!cls) return;
     setGeneratingQr(true);
     try {
@@ -321,7 +338,7 @@ export function AttendanceView({
 
   const processQrPayload = async (raw: string) => {
     const targetStudent =
-      students.find((s) => s.id === qrScannerStudentId) || students[0];
+      students.find((s) => s.id === activeQrScannerStudentId) || students[0];
     if (!targetStudent) {
       showToast('No Student Selected', 'Select your student profile first.', 'error');
       return;
@@ -364,6 +381,9 @@ export function AttendanceView({
     }
   };
 
+  const processQrRef = useRef(processQrPayload);
+  processQrRef.current = processQrPayload;
+
   useEffect(() => {
     if (!qrCameraActive || !qrVideoRef.current || !qrStreamRef.current) return;
     const video = qrVideoRef.current;
@@ -383,7 +403,7 @@ export function AttendanceView({
         const imgData = ctx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
         const code = jsQR(imgData.data, imgData.width, imgData.height);
         if (code?.data) {
-          processQrPayload(code.data);
+          processQrRef.current(code.data);
           return;
         }
       }
@@ -444,6 +464,8 @@ export function AttendanceView({
     video.play().catch(() => {});
 
     let cancelled = false;
+    let rafId = 0;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const workCanvas = document.createElement('canvas');
 
     const loop = async () => {
@@ -484,13 +506,18 @@ export function AttendanceView({
         }
       }
       if (!cancelled) {
-        setTimeout(() => requestAnimationFrame(loop), 250);
+        timeoutId = setTimeout(() => {
+          if (!cancelled) {
+            rafId = requestAnimationFrame(loop);
+          }
+        }, 250);
       }
     };
-    const raf = requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(loop);
     return () => {
       cancelled = true;
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(rafId);
+      if (timeoutId) clearTimeout(timeoutId);
     };
   }, [faceCameraActive]);
 
@@ -532,7 +559,7 @@ export function AttendanceView({
   };
 
   const handleRegisterFace = async () => {
-    const targetStudent = students.find((s) => s.id === faceStudentId) || students[0];
+    const targetStudent = students.find((s) => s.id === activeFaceStudentId) || students[0];
     if (!targetStudent) return;
     if (!faceConsent) {
       showToast('Consent Required', 'Student/parent biometric consent checkbox must be checked.', 'error');
@@ -613,7 +640,7 @@ export function AttendanceView({
   };
 
   const handleManualFallback = async () => {
-    const targetStudent = students.find((s) => s.id === faceStudentId) || students[0];
+    const targetStudent = students.find((s) => s.id === activeFaceStudentId) || students[0];
     if (!targetStudent) return;
     setFaceBusy(true);
     try {
@@ -634,7 +661,7 @@ export function AttendanceView({
 
   const handleAdminCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
-    const st = students.find((s) => s.id === corrStudentId) || students[0];
+    const st = students.find((s) => s.id === activeCorrStudentId) || students[0];
     if (!st) return;
     setCorrSaving(true);
     try {
@@ -739,6 +766,34 @@ export function AttendanceView({
             </button>
           )}
         </div>
+
+        {canMark && (
+          <button
+            type="button"
+            disabled={seedingDemo}
+            onClick={async () => {
+              setSeedingDemo(true);
+              try {
+                const count = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+                showToast(
+                  'Demo Attendance Synced',
+                  count > 0
+                    ? `Loaded ${count} attendance & school demo records.`
+                    : '14-day student & faculty attendance demo data is already active.',
+                  'success'
+                );
+              } catch (err) {
+                showToast('Sync Error', err instanceof Error ? err.message : 'Unable to load demo data.', 'error');
+              } finally {
+                setSeedingDemo(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold"
+          >
+            <Database className="w-3.5 h-3.5 text-indigo-500" />
+            {seedingDemo ? 'Loading Demo...' : 'Load Demo Data'}
+          </button>
+        )}
       </div>
 
       {/* MODE 1: ROLL CALL & BULK MARKING */}
@@ -804,6 +859,7 @@ export function AttendanceView({
                 <option value="all">All Sections</option>
                 <option value="A">Section A</option>
                 <option value="B">Section B</option>
+                <option value="C">Section C</option>
               </select>
             </div>
 
@@ -876,7 +932,14 @@ export function AttendanceView({
                     return (
                       <tr key={st.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.03]">
                         <td className="py-3 px-4">
-                          <p className="font-semibold text-slate-900 dark:text-white">{st.fullName}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white">{st.fullName}</p>
+                            {(st.isDemo || existingRec?.isDemo) && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs font-mono text-slate-500">{st.admissionNo}</p>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
@@ -956,7 +1019,7 @@ export function AttendanceView({
 
               <div className="grid grid-cols-3 gap-3">
                 <select
-                  value={qrClassId}
+                  value={activeQrClassId}
                   onChange={(e) => setQrClassId(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 >
@@ -973,6 +1036,7 @@ export function AttendanceView({
                 >
                   <option value="A">Section A</option>
                   <option value="B">Section B</option>
+                  <option value="C">Section C</option>
                   <option value="ALL">All Sections</option>
                 </select>
                 <select
@@ -1046,7 +1110,7 @@ export function AttendanceView({
             <div>
               <label className="block text-xs font-medium mb-1">Student Identity</label>
               <select
-                value={qrScannerStudentId || students[0]?.id || ''}
+                value={activeQrScannerStudentId}
                 onChange={(e) => setQrScannerStudentId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
               >
@@ -1090,7 +1154,7 @@ export function AttendanceView({
               <div className="rounded-xl overflow-hidden border border-teal-500/40 bg-black relative">
                 <video ref={qrVideoRef} muted playsInline className="w-full max-h-72 object-cover" />
                 <p className="text-center text-xs text-teal-300 py-1.5 bg-slate-950/80">
-                  Scanning live camera frames for RMSA QR code...
+                  Scanning live camera frames for {schoolName} QR code...
                 </p>
               </div>
             )}
@@ -1099,6 +1163,83 @@ export function AttendanceView({
               <div className="rounded-xl border border-teal-300 dark:border-teal-500/40 bg-teal-50 dark:bg-teal-950/30 p-3.5 text-xs font-semibold text-teal-700 dark:text-teal-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 {qrScanResult}
+              </div>
+            )}
+          </div>
+
+          {/* Active & Recent QR Sessions */}
+          <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/95 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-4 h-4 text-indigo-500" />
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Active &amp; Recent QR Sessions ({qrSessions.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Cryptographically signed time-bound attendance windows
+              </span>
+            </div>
+            {qrSessions.length === 0 ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                No QR sessions recorded yet. Generate a QR session or sync demo data.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {[...qrSessions]
+                  .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+                  .slice(0, 9)
+                  .map((sess) => {
+                    const isExpired =
+                      sess.status === 'active' &&
+                      Boolean(sess.expiresAt) &&
+                      new Date(sess.expiresAt).getTime() < Date.now();
+                    const effectiveStatus = isExpired ? 'expired' : sess.status;
+                    return (
+                      <div
+                        key={sess.id}
+                        className="p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {sess.className} {sess.sectionName ? `· Sec ${sess.sectionName}` : ''}
+                            </span>
+                            {sess.isDemo && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
+                          <p className="font-mono text-[11px] text-slate-500 truncate">
+                            {sess.date} · {sess.createdByName || 'Faculty'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-bold uppercase ${
+                              effectiveStatus === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-500'
+                                : effectiveStatus === 'closed'
+                                ? 'bg-slate-500/15 text-slate-400'
+                                : 'bg-rose-500/15 text-rose-500'
+                            }`}
+                          >
+                            {effectiveStatus}
+                          </span>
+                          {canMark && sess.status === 'active' && !isExpired && (
+                            <button
+                              type="button"
+                              onClick={() => closeQrSession(sess)}
+                              className="px-2 py-1 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-600 dark:text-rose-400 text-[11px] font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            >
+                              Close
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
             )}
           </div>
@@ -1195,7 +1336,7 @@ export function AttendanceView({
             <div>
               <label className="block text-xs font-medium mb-1">Student Profile</label>
               <select
-                value={faceStudentId || students[0]?.id || ''}
+                value={activeFaceStudentId}
                 onChange={(e) => setFaceStudentId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
               >
@@ -1217,7 +1358,7 @@ export function AttendanceView({
                     className="mt-0.5"
                   />
                   <span>
-                    I confirm explicit student and parent/guardian consent to capture and store a 64-dimensional facial geometry descriptor exclusively for RMSA Hunsikatte attendance verification.
+                    I confirm explicit student and parent/guardian consent to capture and store a 64-dimensional facial geometry descriptor exclusively for {schoolName} attendance verification.
                   </span>
                 </label>
                 <button
@@ -1324,7 +1465,7 @@ export function AttendanceView({
             <div>
               <label className="block text-xs font-medium mb-1">Student</label>
               <select
-                value={corrStudentId || students[0]?.id || ''}
+                value={activeCorrStudentId}
                 onChange={(e) => setCorrStudentId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
               >

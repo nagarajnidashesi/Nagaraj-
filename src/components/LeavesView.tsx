@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarOff, CheckCircle2, XCircle, Clock, Send } from 'lucide-react';
+import { CalendarOff, CheckCircle2, XCircle, Clock, Send, Database } from 'lucide-react';
 import { LeaveRequest, Student, Teacher, UserRole } from '../types';
-import { applyLeaveRequest, reviewLeaveRequest } from '../lib/firestoreService';
+import { applyLeaveRequest, getActiveTenantSchoolId, reviewLeaveRequest } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface LeavesViewProps {
@@ -40,6 +41,11 @@ export function LeavesView({
 
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const activeStudentId = students.some((s) => s.id === selectedStudentId)
+    ? selectedStudentId
+    : students[0]?.id || '';
 
   const myTeacher = useMemo(
     () => teachers.find((t) => t.userId === actor.uid),
@@ -50,6 +56,22 @@ export function LeavesView({
     return leaves.filter((l) => (statusFilter === 'all' ? true : l.status === statusFilter));
   }, [leaves, statusFilter]);
 
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'Leaves Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo leave & campus records.` : 'Demo leave requests already loaded.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed demo leaves.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reason.trim()) return;
@@ -58,7 +80,7 @@ export function LeavesView({
       const targetStudent =
         userRole === 'teacher'
           ? undefined
-          : students.find((s) => s.id === selectedStudentId) || students[0];
+          : students.find((s) => s.id === activeStudentId) || students[0];
 
       if (userRole !== 'teacher' && !targetStudent && !isAdmin) {
         throw new Error('No linked student profile found to apply leave for.');
@@ -133,7 +155,7 @@ export function LeavesView({
               <div>
                 <label className="block text-xs font-medium mb-1">Student</label>
                 <select
-                  value={selectedStudentId || students[0]?.id}
+                  value={activeStudentId}
                   onChange={(e) => setSelectedStudentId(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 >
@@ -225,9 +247,22 @@ export function LeavesView({
               </button>
             ))}
           </div>
-          <span className="text-xs font-mono text-slate-500">
-            {filteredLeaves.length} leave records
-          </span>
+          <div className="flex items-center gap-2.5">
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={handleLoadDemo}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Loading...' : 'Load Demo Leaves'}
+              </button>
+            )}
+            <span className="text-xs font-mono text-slate-500">
+              {filteredLeaves.length} leave records
+            </span>
+          </div>
         </div>
 
         <div className="space-y-3">
@@ -262,6 +297,11 @@ export function LeavesView({
                   <span className="uppercase text-indigo-600 dark:text-indigo-400 font-semibold">
                     {leave.leaveType}
                   </span>
+                  {leave.isDemo && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                      DEMO
+                    </span>
+                  )}
                 </div>
 
                 <h4 className="font-semibold text-slate-900 dark:text-white">

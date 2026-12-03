@@ -185,6 +185,7 @@
         "occupation": { "type": "string", "maxLength": 100 },
         "studentIds": { "type": "array" },
         "address": { "type": "string", "maxLength": 240 },
+        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -204,6 +205,7 @@
         "sectionName": { "type": "string", "maxLength": 30 },
         "academicYear": { "type": "string", "maxLength": 30 },
         "status": { "type": "string", "enum": ["enrolled", "transferred", "graduated"] },
+        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -254,6 +256,7 @@
         "status": { "type": "string", "enum": ["active", "expired", "closed"] },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "createdByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["schoolId", "classId", "className", "date", "expiresAt", "tokenSignature", "status", "createdByUid", "createdAt"]
@@ -567,6 +570,7 @@
         "accentColor": { "type": "string", "enum": ["indigo", "emerald", "violet"] },
         "compactSidebarDefault": { "type": "boolean" },
         "showFeeWidgetDefault": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -838,6 +842,171 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["schoolId", "submittedByUid", "submittedByName", "submittedByRole", "category", "subject", "description", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "TeacherAttendanceRecord": {
+      "title": "TeacherAttendanceRecord",
+      "description": "Daily faculty attendance status record per school tenant.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 20 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["present", "absent", "on_leave"] },
+        "remarks": { "type": "string", "maxLength": 240 },
+        "markedByUid": { "type": "string", "maxLength": 128 },
+        "markedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "date", "teacherId", "teacherName", "employeeCode", "status", "markedByUid", "createdAt", "updatedAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "User-scoped NEXA AI conversation thread metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 140 },
+        "language": { "type": "string", "maxLength": 40 },
+        "mode": { "type": "string", "maxLength": 40 },
+        "classLevel": { "type": "string", "maxLength": 30 },
+        "messageCount": { "type": "integer" },
+        "lastMessagePreview": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "schoolId", "title", "language", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Message inside a NEXA AI conversation.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 25000 },
+        "language": { "type": "string", "maxLength": 40 },
+        "attachmentName": { "type": "string", "maxLength": 160 },
+        "attachmentType": { "type": "string", "maxLength": 80 },
+        "followUps": { "type": "array", "items": { "type": "string", "maxLength": 180 } },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "userId", "role", "content", "createdAt"]
+    },
+    "LearningChapter": {
+      "title": "LearningChapter",
+      "description": "Class 6-10 curriculum chapter with structured summary, formulas, notes, and video link.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 60 },
+        "gradeLevel": { "type": "integer" },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "chapterNumber": { "type": "integer" },
+        "title": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "keyPoints": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
+        "formulas": { "type": "array", "items": { "type": "string", "maxLength": 240 } },
+        "practiceQuestions": { "type": "array", "items": { "type": "string", "maxLength": 400 } },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "videoTitle": { "type": "string", "maxLength": 160 },
+        "board": { "type": "string", "enum": ["karnataka_state", "cbse", "custom"] },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "classId", "className", "gradeLevel", "subjectName", "chapterNumber", "title", "summary", "keyPoints", "createdAt", "updatedAt"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Teacher-curated notes, assignments, videos, and question banks for Classes 6-10.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 60 },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "materialType": { "type": "string", "enum": ["notes", "video", "assignment", "question_bank", "document"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 6000 },
+        "resourceUrl": { "type": "string", "maxLength": 500 },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "uploadedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "classId", "className", "subjectName", "materialType", "title", "content", "uploadedByUid", "uploadedByName", "createdAt", "updatedAt"]
+    },
+    "OnlineQuiz": {
+      "title": "OnlineQuiz",
+      "description": "Interactive MCQ test bank for Classes 6-10 subjects.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 60 },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 160 },
+        "durationMinutes": { "type": "integer" },
+        "questions": { "type": "array", "items": { "type": "object" } },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "classId", "className", "subjectName", "title", "durationMinutes", "questions", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Submitted student score and answers for an interactive online quiz.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "quizId": { "type": "string", "maxLength": 128 },
+        "quizTitle": { "type": "string", "maxLength": 160 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 60 },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "score": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "percentage": { "type": "number" },
+        "answers": { "type": "array", "items": { "type": "integer" } },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "quizId", "quizTitle", "classId", "className", "subjectName", "studentUid", "studentName", "score", "totalQuestions", "percentage", "answers", "submittedAt", "createdAt"]
+    },
+    "StudentProgress": {
+      "title": "StudentProgress",
+      "description": "Per-user chapter completion tracking for Smart Learning (Classes 6-10).",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed"] },
+        "completionPct": { "type": "integer" },
+        "notesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "userId", "classId", "subjectName", "chapterId", "chapterTitle", "status", "completionPct", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -878,6 +1047,14 @@
     "/payrollRecords/{payrollId}": { "schema": { "$ref": "#/entities/PayrollRecord" }, "description": "Faculty monthly payroll records." },
     "/inventoryItems/{itemId}": { "schema": { "$ref": "#/entities/InventoryItem" }, "description": "Campus inventory and stock records." },
     "/schoolEvents/{eventId}": { "schema": { "$ref": "#/entities/SchoolEvent" }, "description": "School calendar events and holidays." },
-    "/complaints/{ticketId}": { "schema": { "$ref": "#/entities/ComplaintTicket" }, "description": "Grievance and complaint tracking." }
+    "/complaints/{ticketId}": { "schema": { "$ref": "#/entities/ComplaintTicket" }, "description": "Grievance and complaint tracking." },
+    "/teacherAttendance/{recordId}": { "schema": { "$ref": "#/entities/TeacherAttendanceRecord" }, "description": "Daily faculty attendance records." },
+    "/aiConversations/{convId}": { "schema": { "$ref": "#/entities/AiConversation" }, "description": "User-scoped NEXA AI conversation threads." },
+    "/aiConversations/{convId}/messages/{msgId}": { "schema": { "$ref": "#/entities/AiMessage" }, "description": "Messages belonging to a NEXA AI conversation." },
+    "/learningChapters/{chapterId}": { "schema": { "$ref": "#/entities/LearningChapter" }, "description": "Class 6-10 learning chapters and structured study guides." },
+    "/studyMaterials/{materialId}": { "schema": { "$ref": "#/entities/StudyMaterial" }, "description": "Notes, videos, assignments, and question banks per class." },
+    "/onlineQuizzes/{quizId}": { "schema": { "$ref": "#/entities/OnlineQuiz" }, "description": "Interactive MCQ quizzes per class and subject." },
+    "/quizAttempts/{attemptId}": { "schema": { "$ref": "#/entities/QuizAttempt" }, "description": "Student quiz attempts and scored results." },
+    "/studentProgress/{progressId}": { "schema": { "$ref": "#/entities/StudentProgress" }, "description": "Student learning progress per chapter." }
   }
 }

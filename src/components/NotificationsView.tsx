@@ -1,16 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, Send, Check, Mail, MessageSquare, Smartphone, Radio } from 'lucide-react';
+import { Bell, Send, Check, Mail, MessageSquare, Smartphone, Radio, Database } from 'lucide-react';
 import { NotificationItem, UserRole } from '../types';
-import { dispatchNotification, markNotificationRead } from '../lib/firestoreService';
+import { dispatchNotification, getActiveTenantSchoolId, markNotificationRead } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface NotificationsViewProps {
+  schoolName?: string;
   notifications: NotificationItem[];
   canBroadcast: boolean;
   actorUid: string;
 }
 
 export function NotificationsView({
+  schoolName = 'RMSA Government School Hunsikatte',
   notifications,
   canBroadcast,
   actorUid,
@@ -23,6 +26,7 @@ export function NotificationsView({
   const [targetRole, setTargetRole] = useState<'all' | UserRole>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | NotificationItem['type']>('all');
   const [sending, setSending] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const pushSupported = typeof window !== 'undefined' && 'Notification' in window;
   const [pushPerm, setPushPerm] = useState<string>(
@@ -34,10 +38,26 @@ export function NotificationsView({
     const perm = await Notification.requestPermission();
     setPushPerm(perm);
     if (perm === 'granted') {
-      new Notification('RMSA Hunsikatte Alerts Enabled', {
+      new Notification('Attendify AI Alerts Enabled', {
         body: 'You will now receive instant school attendance, circular, and fee push notifications.',
       });
       showToast('Push Enabled', 'Browser push notifications are active.', 'success');
+    }
+  };
+
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actorUid, 'Administrator');
+      showToast(
+        'Alerts Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo notifications & campus records.` : 'Demo notifications already present.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed notifications.', 'error');
+    } finally {
+      setSeedingDemo(false);
     }
   };
 
@@ -56,6 +76,7 @@ export function NotificationsView({
         type,
         channel,
         targetRole,
+        schoolName,
         createdByUid: actorUid,
       });
       setTitle('');
@@ -206,19 +227,32 @@ export function NotificationsView({
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                 Notification Feed ({filteredNotifications.length})
               </h3>
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as 'all' | NotificationItem['type'])}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs"
-              >
-                <option value="all">All Types</option>
-                <option value="attendance">Attendance</option>
-                <option value="circular">Circulars</option>
-                <option value="leave">Leaves</option>
-                <option value="exam">Exams</option>
-                <option value="fee">Fees</option>
-                <option value="announcement">Announcements</option>
-              </select>
+              <div className="flex items-center gap-2">
+                {canBroadcast && (
+                  <button
+                    type="button"
+                    disabled={seedingDemo}
+                    onClick={handleLoadDemo}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    {seedingDemo ? 'Loading...' : 'Load Demo Alerts'}
+                  </button>
+                )}
+                <select
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value as 'all' | NotificationItem['type'])}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs"
+                >
+                  <option value="all">All Types</option>
+                  <option value="attendance">Attendance</option>
+                  <option value="circular">Circulars</option>
+                  <option value="leave">Leaves</option>
+                  <option value="exam">Exams</option>
+                  <option value="fee">Fees</option>
+                  <option value="announcement">Announcements</option>
+                </select>
+              </div>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-white/10">
@@ -233,6 +267,11 @@ export function NotificationsView({
                       <span className="uppercase">{n.channel}</span>
                       <span>·</span>
                       <span className="capitalize">Target: {n.targetRole}</span>
+                      {n.isDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
+                        </span>
+                      )}
                     </div>
                     <h4 className="font-semibold text-slate-900 dark:text-white">{n.title}</h4>
                     <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">

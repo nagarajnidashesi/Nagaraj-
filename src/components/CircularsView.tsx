@@ -7,13 +7,16 @@ import {
   Clock,
   Trash2,
   Upload,
+  Database,
 } from 'lucide-react';
 import { Circular, CircularRead, UserRole } from '../types';
 import {
   createCircular,
   deleteCircularRecord,
+  getActiveTenantSchoolId,
   markCircularAsRead,
 } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface CircularsViewProps {
@@ -59,6 +62,23 @@ export function CircularsView({
   const [pdfFileName, setPdfFileName] = useState<string>('');
   const [pdfDataUrl, setPdfDataUrl] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const handleLoadDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'Circulars Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo circular & campus records.` : 'Demo circulars already loaded.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed demo circulars.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const readIds = useMemo(
     () => new Set(circularReads.filter((r) => r.userId === actor.uid).map((r) => r.circularId)),
@@ -272,9 +292,22 @@ export function CircularsView({
               ))}
             </div>
           </div>
-          <span className="text-xs font-mono text-slate-500">
-            {visibleCirculars.length} circulars
-          </span>
+          <div className="flex items-center gap-2.5">
+            {canPublish && (
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={handleLoadDemo}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Loading...' : 'Load Demo Circulars'}
+              </button>
+            )}
+            <span className="text-xs font-mono text-slate-500">
+              {visibleCirculars.length} circulars
+            </span>
+          </div>
         </div>
 
         <div className="space-y-3">
@@ -305,6 +338,11 @@ export function CircularsView({
                       {expired && (
                         <span className="inline-flex items-center gap-1 text-rose-500 font-semibold">
                           <Clock className="w-3 h-3" /> Expired
+                        </span>
+                      )}
+                      {c.isDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                          DEMO
                         </span>
                       )}
                     </div>

@@ -1,8 +1,12 @@
 import { jsPDF } from 'jspdf';
 import { Exam, ExamResult, FeeInvoice } from '../types';
 
-export function downloadFeeReceiptPdf(fee: FeeInvoice) {
+export function downloadFeeReceiptPdf(
+  fee: FeeInvoice,
+  schoolName = 'RMSA Government School Hunsikatte'
+) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const prefix = schoolName.replace(/[^A-Z]/g, '').slice(0, 4) || 'SCH';
 
   // Header Banner
   doc.setFillColor(79, 70, 229);
@@ -10,15 +14,21 @@ export function downloadFeeReceiptPdf(fee: FeeInvoice) {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(18);
-  doc.text('RMSA GOVERNMENT SCHOOL HUNSIKATTE', 40, 42);
+  doc.text(schoolName.toUpperCase().slice(0, 42), 40, 42);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
-  doc.text('Hunsikatte Village, Davangere District, Karnataka · Official Fee Receipt', 40, 62);
+  doc.text(
+    schoolName.toLowerCase().includes('hunsikatte')
+      ? 'Hunsikatte Village, Davangere District, Karnataka · Official Fee Receipt'
+      : 'Attendify AI Enterprise ERP · Official Fee Receipt',
+    40,
+    62
+  );
 
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(13);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Receipt No: ${fee.receiptNo || `RMSA-${fee.id}`}`, 40, 130);
+  doc.text(`Receipt No: ${fee.receiptNo || `${prefix}-${fee.id}`}`, 40, 130);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}`, 420, 130);
@@ -63,7 +73,7 @@ export function downloadFeeReceiptPdf(fee: FeeInvoice) {
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'This is an electronically verified school receipt issued by RMSA Government School Hunsikatte.',
+    `This is an electronically verified school receipt issued by ${schoolName}.`,
     40,
     y + 42
   );
@@ -71,7 +81,11 @@ export function downloadFeeReceiptPdf(fee: FeeInvoice) {
   doc.save(`Fee_Receipt_${fee.admissionNo || fee.studentId}.pdf`);
 }
 
-export function downloadReportCardPdf(result: ExamResult, exam?: Exam) {
+export function downloadReportCardPdf(
+  result: ExamResult,
+  exam?: Exam,
+  schoolName = 'RMSA Government School Hunsikatte'
+) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
 
   doc.setFillColor(67, 56, 202);
@@ -79,7 +93,7 @@ export function downloadReportCardPdf(result: ExamResult, exam?: Exam) {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(18);
-  doc.text('RMSA GOVERNMENT SCHOOL HUNSIKATTE', 40, 42);
+  doc.text(schoolName.toUpperCase().slice(0, 42), 40, 42);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(11);
   doc.text(`Student Progress Report Card · ${result.examTitle}`, 40, 64);
@@ -154,12 +168,13 @@ export function downloadReportCardPdf(result: ExamResult, exam?: Exam) {
   doc.setFontSize(9);
   doc.setTextColor(71, 85, 105);
   doc.text('Class Teacher Signature', 62, y + 14);
-  doc.text('Principal · RMSA Hunsikatte', 406, y + 14);
+  doc.text(`Principal · ${schoolName.slice(0, 28)}`, 400, y + 14);
 
   doc.save(`Report_Card_${result.studentName.replace(/\s+/g, '_')}_${result.examId}.pdf`);
 }
 
 export interface AnalyticsPdfPayload {
+  schoolName?: string;
   title: string;
   granularity: string;
   dateRangeLabel: string;
@@ -173,6 +188,7 @@ export interface AnalyticsPdfPayload {
 
 export function downloadAnalyticsReportPdf(data: AnalyticsPdfPayload) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const schoolName = data.schoolName || 'RMSA Government School Hunsikatte';
 
   const drawHeader = () => {
     doc.setFillColor(79, 70, 229);
@@ -180,7 +196,7 @@ export function downloadAnalyticsReportPdf(data: AnalyticsPdfPayload) {
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
-    doc.text('RMSA GOVERNMENT SCHOOL HUNSIKATTE', 40, 36);
+    doc.text(schoolName.toUpperCase().slice(0, 44), 40, 36);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.text(`${data.title} · ${data.granularity.toUpperCase()} REPORT`, 40, 56);
@@ -292,7 +308,8 @@ export function downloadAnalyticsReportPdf(data: AnalyticsPdfPayload) {
     y += 18;
   });
 
-  doc.save(`RMSA_Analytics_${data.granularity}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  const filePrefix = schoolName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'School';
+  doc.save(`${filePrefix}_Analytics_${data.granularity}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
 export function downloadCsvReport(filename: string, headers: string[], rows: (string | number)[][]) {

@@ -6,13 +6,18 @@ import {
   Radio,
   Navigation,
   X,
+  Database,
+  Users,
 } from 'lucide-react';
 import { Student, TransportRoute, TransportVehicle } from '../types';
 import {
+  assignStudentTransportRoute,
   logTransportCheckpoint,
   saveTransportRoute,
   saveTransportVehicle,
 } from '../lib/erpService';
+import { getActiveTenantSchoolId } from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { useToast } from '../context/ToastContext';
 
 interface TransportViewProps {
@@ -20,6 +25,7 @@ interface TransportViewProps {
   routes: TransportRoute[];
   students: Student[];
   canManage: boolean;
+  actor?: { uid: string; name: string; role: string };
 }
 
 export function TransportView({
@@ -27,11 +33,14 @@ export function TransportView({
   routes,
   students,
   canManage,
+  actor,
 }: TransportViewProps) {
   const { showToast } = useToast();
   const [vehicleModal, setVehicleModal] = useState(false);
   const [routeModal, setRouteModal] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [assigningRouteId, setAssigningRouteId] = useState<string | null>(null);
 
   // Vehicle form
   const [busNumber, setBusNumber] = useState('');
@@ -47,6 +56,31 @@ export function TransportView({
   const [morningPickupTime, setMorningPickupTime] = useState('08:05');
   const [eveningDropTime, setEveningDropTime] = useState('16:40');
   const [monthlyFee, setMonthlyFee] = useState('450');
+
+  const activeVehicleId = vehicles.some((v) => v.id === vehicleId)
+    ? vehicleId
+    : vehicles[0]?.id || '';
+
+  const totalCapacity = vehicles.reduce((sum, v) => sum + (v.capacity || 0), 0);
+  const totalOccupied = vehicles.reduce((sum, v) => sum + (v.occupiedSeats || 0), 0);
+  const linkedStudentCount = students.filter((s) => Boolean(s.transportRouteId)).length;
+
+  const handleLoadDemo = async () => {
+    if (!actor) return;
+    setSeedingDemo(true);
+    try {
+      const ops = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+      showToast(
+        'Transport Demo Loaded',
+        ops > 0 ? `Synced ${ops} demo fleet & campus records.` : 'Demo transport routes already present.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Demo Load Failed', err instanceof Error ? err.message : 'Unable to seed transport data.', 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,7 +111,7 @@ export function TransportView({
 
   const handleSaveRoute = async (e: React.FormEvent) => {
     e.preventDefault();
-    const veh = vehicles.find((v) => v.id === vehicleId) || vehicles[0];
+    const veh = vehicles.find((v) => v.id === activeVehicleId) || vehicles[0];
     if (!veh) {
       showToast('Register Bus First', 'Add a transport vehicle before creating a route.', 'error');
       return;
@@ -118,6 +152,28 @@ export function TransportView({
     }
   };
 
+  const handleAssignStudent = async (route: TransportRoute, studentId: string) => {
+    if (!studentId) return;
+    setAssigningRouteId(route.id);
+    try {
+      await assignStudentTransportRoute(studentId, route.id);
+      const st = students.find((s) => s.id === studentId);
+      showToast(
+        'Student Assigned',
+        `${st?.fullName || 'Student'} linked to ${route.routeName}.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        'Assignment Failed',
+        err instanceof Error ? err.message : 'Unable to assign student to route.',
+        'error'
+      );
+    } finally {
+      setAssigningRouteId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/20 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
@@ -128,7 +184,18 @@ export function TransportView({
           </span>
         </div>
         {canManage && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {actor && (
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={handleLoadDemo}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-semibold hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seedingDemo ? 'Loading...' : 'Load Demo Fleet'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setVehicleModal(true)}
@@ -147,8 +214,61 @@ export function TransportView({
         )}
       </div>
 
+      {/* Summary KPI Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-4">
+          <p className="text-[11px] uppercase tracking-wider text-slate-500">Fleet Vehicles</p>
+          <p className="font-mono text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {vehicles.length}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-4">
+          <p className="text-[11px] uppercase tracking-wider text-slate-500">Active Routes</p>
+          <p className="font-mono text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
+            {routes.length}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-4">
+          <p className="text-[11px] uppercase tracking-wider text-slate-500">Seat Occupancy</p>
+          <p className="font-mono text-2xl font-bold text-teal-600 dark:text-teal-400 mt-1 tabular-nums">
+            {totalOccupied} / {totalCapacity}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829]/90 p-4">
+          <p className="text-[11px] uppercase tracking-wider text-slate-500">Linked Students</p>
+          <p className="font-mono text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+            {linkedStudentCount}
+          </p>
+        </div>
+      </div>
+
+      {vehicles.length === 0 && routes.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-white/70 dark:bg-[#131829]/80 p-8 text-center space-y-3">
+          <Bus className="w-8 h-8 text-indigo-500 mx-auto" />
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              No Transport Fleet or Routes Loaded
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Seed demo school buses and village feeder routes for this campus or register a new bus above.
+            </p>
+          </div>
+          {canManage && actor && (
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={handleLoadDemo}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
+              <Database className="w-3.5 h-3.5" />
+              {seedingDemo ? 'Loading Fleet...' : 'Load Demo Fleet & Routes'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Fleet Vehicles */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {vehicles.map((v) => (
           <div
             key={v.id}
@@ -160,7 +280,14 @@ export function TransportView({
                   <Bus className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-mono font-bold text-sm">{v.busNumber}</h3>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-mono font-bold text-sm">{v.busNumber}</h3>
+                    {v.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                        DEMO
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400">{v.registrationNo}</p>
                 </div>
               </div>
@@ -168,7 +295,7 @@ export function TransportView({
             </div>
             <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
               <p>Driver: <strong>{v.driverName}</strong> · {v.driverPhone}</p>
-              <p className="font-mono">Occupancy: {v.occupiedSeats} / {v.capacity} seats</p>
+              <p className="font-mono tabular-nums">Occupancy: {v.occupiedSeats} / {v.capacity} seats</p>
             </div>
           </div>
         ))}
@@ -177,7 +304,8 @@ export function TransportView({
       {/* Routes & Checkpoints */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {routes.map((r) => {
-          const assignedStudents = students.filter((s) => s.transportRouteId === r.id).length;
+          const linkedStudents = students.filter((s) => s.transportRouteId === r.id);
+          const unlinkedCandidates = students.filter((s) => s.transportRouteId !== r.id);
           return (
             <div
               key={r.id}
@@ -185,12 +313,19 @@ export function TransportView({
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-mono text-[11px] text-indigo-400">
-                    {r.busNumber} · Pickup {r.morningPickupTime} · Drop {r.eveningDropTime}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="font-mono text-[11px] text-indigo-400">
+                      {r.busNumber} · Pickup {r.morningPickupTime} · Drop {r.eveningDropTime}
+                    </p>
+                    {r.isDemo && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-semibold">
+                        DEMO
+                      </span>
+                    )}
+                  </div>
                   <h3 className="font-display text-base font-bold mt-0.5">{r.routeName}</h3>
                 </div>
-                <span className="font-mono text-xs font-semibold text-teal-400">
+                <span className="font-mono text-xs font-semibold text-teal-400 tabular-nums">
                   ₹{r.monthlyFee}/mo
                 </span>
               </div>
@@ -217,12 +352,47 @@ export function TransportView({
                 })}
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-white/10">
-                <span className="inline-flex items-center gap-1.5">
-                  <Navigation className="w-3.5 h-3.5 text-teal-400" />
-                  Last stop: <strong>{r.lastCheckpoint || 'Pending'}</strong>
-                </span>
-                <span className="font-mono">{assignedStudents} linked students</span>
+              {/* Linked Students & Quick Assignment */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Navigation className="w-3.5 h-3.5 text-teal-400" />
+                    Last stop: <strong className="text-slate-700 dark:text-slate-200">{r.lastCheckpoint || 'Pending'}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                    <Users className="w-3.5 h-3.5 text-indigo-400" />
+                    {linkedStudents.length} linked students
+                  </span>
+                </div>
+
+                {linkedStudents.length > 0 && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Riders:{' '}
+                    {linkedStudents
+                      .slice(0, 5)
+                      .map((s) => `${s.fullName} (${s.className})`)
+                      .join(', ')}
+                    {linkedStudents.length > 5 ? ` +${linkedStudents.length - 5} more` : ''}
+                  </p>
+                )}
+
+                {canManage && unlinkedCandidates.length > 0 && (
+                  <select
+                    value=""
+                    disabled={assigningRouteId === r.id}
+                    onChange={(e) => handleAssignStudent(r, e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-200"
+                  >
+                    <option value="">
+                      {assigningRouteId === r.id ? 'Assigning student...' : '+ Assign student to this route...'}
+                    </option>
+                    {unlinkedCandidates.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.fullName} · {st.className} Sec {st.sectionName}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
           );
@@ -310,7 +480,7 @@ export function TransportView({
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm"
               />
               <select
-                value={vehicleId}
+                value={activeVehicleId}
                 onChange={(e) => setVehicleId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0f1322] text-sm"
               >

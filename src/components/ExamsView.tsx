@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Award, Plus, FileDown, Save, BookCheck, BarChart3 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Award, Plus, FileDown, Save, BookCheck, BarChart3, Database } from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -11,11 +11,18 @@ import {
   Cell,
 } from 'recharts';
 import { Exam, ExamResult, SchoolClass, Student, SubjectItem } from '../types';
-import { createExamRecord, saveExamResultRecord, computeLetterGrade } from '../lib/firestoreService';
+import {
+  createExamRecord,
+  saveExamResultRecord,
+  computeLetterGrade,
+  getActiveTenantSchoolId,
+} from '../lib/firestoreService';
+import { seedActiveTenantDemoData } from '../lib/multiSchoolSeed';
 import { downloadReportCardPdf } from '../lib/pdfGenerator';
 import { useToast } from '../context/ToastContext';
 
 interface ExamsViewProps {
+  schoolName?: string;
   exams: Exam[];
   examResults: ExamResult[];
   classes: SchoolClass[];
@@ -28,6 +35,7 @@ interface ExamsViewProps {
 const DEFAULT_SUBJECTS = ['Mathematics', 'Science', 'English', 'Kannada', 'Social Science'];
 
 export function ExamsView({
+  schoolName = 'RMSA Government School Hunsikatte',
   exams,
   examResults,
   classes,
@@ -53,6 +61,11 @@ export function ExamsView({
   const [marksDraft, setMarksDraft] = useState<Record<string, number>>({});
   const [remarks, setRemarks] = useState('');
   const [savingMarks, setSavingMarks] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const activeFormClassId = classes.some((c) => c.id === classId)
+    ? classId
+    : classes[0]?.id || '';
 
   const activeExam = useMemo(
     () => exams.find((e) => e.id === selectedExamId) || exams[0],
@@ -74,6 +87,31 @@ export function ExamsView({
     const merged = Array.from(new Set([...classSubjects, ...DEFAULT_SUBJECTS]));
     return merged.slice(0, 5);
   }, [activeExam, subjects]);
+
+  const activeExamId = activeExam?.id || '';
+  const activeStudentId = activeStudent?.id || '';
+
+  useEffect(() => {
+    if (!activeExamId || !activeStudentId) {
+      setMarksDraft({});
+      setRemarks('');
+      return;
+    }
+    const existing = examResults.find(
+      (r) => r.examId === activeExamId && r.studentId === activeStudentId
+    );
+    if (existing) {
+      const prefilled: Record<string, number> = {};
+      existing.subjectMarks.forEach((sm) => {
+        prefilled[sm.subjectName] = sm.obtainedMarks;
+      });
+      setMarksDraft(prefilled);
+      setRemarks(existing.remarks || '');
+    } else {
+      setMarksDraft({});
+      setRemarks('');
+    }
+  }, [activeExamId, activeStudentId, examResults]);
 
   const gradePerformanceData = useMemo(() => {
     const colors = ['#8b5cf6', '#6366f1', '#14b8a6', '#22c55e', '#f59e0b'];
@@ -99,7 +137,7 @@ export function ExamsView({
   const handleCreateExam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    const cls = classes.find((c) => c.id === classId);
+    const cls = classes.find((c) => c.id === activeFormClassId);
     if (!cls) return;
     setCreating(true);
     try {
@@ -193,7 +231,36 @@ export function ExamsView({
             </>
           )}
         </div>
-        <span className="text-xs font-mono text-slate-500">{exams.length} active exams</span>
+        <div className="flex items-center gap-2.5">
+          {canManage && (
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={async () => {
+                setSeedingDemo(true);
+                try {
+                  const count = await seedActiveTenantDemoData(getActiveTenantSchoolId(), actor.uid, actor.name);
+                  showToast(
+                    'Demo Exams & Report Cards Loaded',
+                    count > 0
+                      ? `Added ${count} demo exam schedules & report cards.`
+                      : 'Demo exam results are already synced for this school.',
+                    'success'
+                  );
+                } catch (err) {
+                  showToast('Sync Error', err instanceof Error ? err.message : 'Unable to seed exams.', 'error');
+                } finally {
+                  setSeedingDemo(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#131829] hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold"
+            >
+              <Database className="w-3.5 h-3.5 text-indigo-500" />
+              {seedingDemo ? 'Loading...' : 'Load Demo Exams'}
+            </button>
+          )}
+          <span className="text-xs font-mono text-slate-500">{exams.length} active exams</span>
+        </div>
       </div>
 
       {tab === 'create' && canManage && (
@@ -231,7 +298,7 @@ export function ExamsView({
               <div>
                 <label className="block text-xs font-medium mb-1">Class</label>
                 <select
-                  value={classId}
+                  value={activeFormClassId}
                   onChange={(e) => setClassId(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 >
@@ -438,9 +505,16 @@ export function ExamsView({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                      {res.examTitle}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                        {res.examTitle}
+                      </p>
+                      {res.isDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold uppercase tracking-wider">
+                          DEMO
+                        </span>
+                      )}
+                    </div>
                     <h4 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                       {res.studentName}
                     </h4>
@@ -480,7 +554,7 @@ export function ExamsView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => downloadReportCardPdf(res, examObj)}
+                    onClick={() => downloadReportCardPdf(res, examObj, schoolName)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
                   >
                     <FileDown className="w-3.5 h-3.5" />
