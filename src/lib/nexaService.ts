@@ -134,31 +134,31 @@ export async function streamNexaChat(
       const payloadStr = trimmed.slice(5).trim();
       if (!payloadStr || payloadStr === '[DONE]') continue;
 
+      let evt: {
+        type?: string;
+        text?: string;
+        cleanText?: string;
+        followUps?: string[];
+        language?: string;
+        error?: string;
+      };
       try {
-        const evt = JSON.parse(payloadStr) as {
-          type?: string;
-          text?: string;
-          cleanText?: string;
-          followUps?: string[];
-          language?: string;
-          error?: string;
-        };
-        if (evt.type === 'error') {
-          throw new Error(evt.error || 'Streaming error from NEXA AI.');
-        }
-        if (evt.type === 'chunk' && evt.text) {
-          accumulated += evt.text;
-          const visibleText = accumulated.replace(/\n?FOLLOWUPS:[\s\S]*$/, '');
-          params.onChunk(visibleText);
-        } else if (evt.type === 'done') {
-          finalReply = evt.cleanText || accumulated.replace(/\n?FOLLOWUPS:[\s\S]*$/, '').trim();
-          followUps = Array.isArray(evt.followUps) ? evt.followUps : [];
-          if (evt.language) resolvedLang = evt.language;
-        }
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message.includes('Streaming error')) {
-          throw parseErr;
-        }
+        evt = JSON.parse(payloadStr);
+      } catch {
+        continue;
+      }
+
+      if (evt.type === 'error') {
+        throw new Error(evt.error || 'NEXA AI could not complete this request. Please try again.');
+      }
+      if (evt.type === 'chunk' && evt.text) {
+        accumulated += evt.text;
+        const visibleText = accumulated.replace(/\n?FOLLOWUPS:[\s\S]*$/, '');
+        params.onChunk(visibleText);
+      } else if (evt.type === 'done') {
+        finalReply = evt.cleanText || accumulated.replace(/\n?FOLLOWUPS:[\s\S]*$/, '').trim();
+        followUps = Array.isArray(evt.followUps) ? evt.followUps : [];
+        if (evt.language) resolvedLang = evt.language;
       }
     }
   }
@@ -205,11 +205,15 @@ export async function executeNexaTool(payload: {
 
 // --- Firestore Conversation & Message Sync ---
 
+function isValidCloudUid(uid: string | undefined): uid is string {
+  return Boolean(uid && uid !== 'guest' && uid !== 'public_website' && uid !== 'unknown');
+}
+
 export function subscribeUserConversations(
   uid: string,
   cb: (items: AiConversation[]) => void
 ) {
-  if (!uid || uid === 'guest') return () => {};
+  if (!isValidCloudUid(uid)) return () => {};
   const q = query(collection(db, 'aiConversations'), where('userId', '==', uid));
   return onSnapshot(
     q,
@@ -258,7 +262,7 @@ export async function saveConversationMeta(params: {
   lastMessagePreview?: string;
   isNew?: boolean;
 }) {
-  if (!params.userId || params.userId === 'guest') return;
+  if (!isValidCloudUid(params.userId)) return;
   const safeId = params.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
   const ref = doc(db, 'aiConversations', safeId);
   const payload = {
@@ -297,7 +301,7 @@ export async function persistConversationMessage(params: {
   attachmentType?: string;
   followUps?: string[];
 }) {
-  if (!params.userId || params.userId === 'guest') return;
+  if (!isValidCloudUid(params.userId)) return;
   const convId = params.conversationId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
   const msgId = params.messageId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
   if (!convId || !msgId || !params.content.trim()) return;

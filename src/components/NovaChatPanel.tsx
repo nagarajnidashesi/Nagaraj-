@@ -72,6 +72,7 @@ interface NovaChatPanelProps {
   userName?: string;
   userRole?: string;
   storageScope?: string;
+  cloudUserId?: string;
   variant?: 'full' | 'embedded' | 'drawer';
   initialClassLevel?: string;
   initialSubject?: string;
@@ -226,6 +227,7 @@ export function NovaChatPanel({
   userName = 'Learner',
   userRole = 'student',
   storageScope = 'guest',
+  cloudUserId,
   variant = 'full',
   initialClassLevel,
   initialSubject,
@@ -233,6 +235,11 @@ export function NovaChatPanel({
   onSaveToNotes,
 }: NovaChatPanelProps) {
   const storageKey = `nexa_ai_threads_v2_${storageScope}`;
+  const rawUid = cloudUserId ?? storageScope;
+  const effectiveCloudUid =
+    rawUid && rawUid !== 'guest' && rawUid !== 'public_website' && rawUid !== 'unknown'
+      ? rawUid
+      : '';
   const isFull = variant === 'full';
   const isDrawer = variant === 'drawer';
 
@@ -291,12 +298,12 @@ export function NovaChatPanel({
   }, [storageKey, threads]);
 
   useEffect(() => {
-    if (!storageScope || storageScope === 'guest') return;
-    const unsub = subscribeUserConversations(storageScope, (items) => {
+    if (!effectiveCloudUid) return;
+    const unsub = subscribeUserConversations(effectiveCloudUid, (items) => {
       setCloudMeta(items);
     });
     return () => unsub();
-  }, [storageScope]);
+  }, [effectiveCloudUid]);
 
   const activeThread = useMemo(() => {
     return threads.find((t) => t.id === activeId) || threads[0];
@@ -364,7 +371,7 @@ export function NovaChatPanel({
   };
 
   const handleDeleteThread = (id: string) => {
-    if (storageScope !== 'guest') {
+    if (effectiveCloudUid) {
       void deleteCloudConversation(id);
     }
     setThreads((prev) => {
@@ -386,10 +393,10 @@ export function NovaChatPanel({
     if (clean) {
       const target = threads.find((t) => t.id === id);
       setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, title: clean } : t)));
-      if (target && storageScope !== 'guest') {
+      if (target && effectiveCloudUid) {
         void saveConversationMeta({
           id: target.id,
-          userId: storageScope,
+          userId: effectiveCloudUid,
           title: clean,
           language: target.language,
           mode: target.mode,
@@ -597,10 +604,10 @@ export function NovaChatPanel({
     setBusy(true);
     setAttachment(null);
 
-    if (storageScope !== 'guest') {
+    if (effectiveCloudUid) {
       void saveConversationMeta({
         id: currentThread.id,
-        userId: storageScope,
+        userId: effectiveCloudUid,
         title: nextTitle,
         language: currentThread.language,
         mode: effectiveMode,
@@ -612,7 +619,7 @@ export function NovaChatPanel({
       void persistConversationMessage({
         conversationId: currentThread.id,
         messageId: userTurnId,
-        userId: storageScope,
+        userId: effectiveCloudUid,
         role: 'user',
         content: userTurn.text,
         language: currentThread.language,
@@ -672,11 +679,11 @@ export function NovaChatPanel({
         )
       );
 
-      if (storageScope !== 'guest') {
+      if (effectiveCloudUid) {
         void persistConversationMessage({
           conversationId: currentThread.id,
           messageId: assistantTurnId,
-          userId: storageScope,
+          userId: effectiveCloudUid,
           role: 'assistant',
           content: result.reply,
           language: result.language,

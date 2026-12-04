@@ -43,10 +43,60 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function classifyAiError(err: unknown, fallback = 'AI service request failed.'): {
+  status: number;
+  message: string;
+} {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const numericStatus =
+    typeof (err as { status?: unknown })?.status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+
+  let extracted = raw;
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as { error?: { message?: string; code?: number } };
+      if (parsed?.error?.message) {
+        extracted = parsed.error.message;
+      }
+    } catch {
+      // keep raw message
+    }
+  }
+
+  const isUnavailable =
+    numericStatus === 503 ||
+    raw.includes('503') ||
+    raw.includes('UNAVAILABLE') ||
+    raw.toLowerCase().includes('high demand');
+  if (isUnavailable) {
+    return {
+      status: 503,
+      message: 'NEXA AI is temporarily busy due to high demand. Please retry in a few seconds.',
+    };
+  }
+
+  const isRateLimit =
+    numericStatus === 429 || raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED');
+  if (isRateLimit) {
+    return {
+      status: 429,
+      message: 'AI rate limit reached. Please wait a moment and try again.',
+    };
+  }
+
+  return {
+    status: 502,
+    message: extracted.trim().slice(0, 300) || fallback,
+  };
+}
+
 async function generateWithBackoff(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
-  maxRetries = 2
+  maxRetries = 1
 ) {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -675,8 +725,8 @@ app.post('/api/ai/attendance-report', aiLimiter, async (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini AI request failed.';
-    return res.status(502).json({ error: message });
+    const { status, message } = classifyAiError(err, 'Gemini AI request failed.');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -723,8 +773,8 @@ app.post('/api/ai/query', aiLimiter, async (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini AI query failed.';
-    return res.status(502).json({ error: message });
+    const { status, message } = classifyAiError(err, 'Gemini AI query failed.');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -784,8 +834,8 @@ app.post('/api/ai/notification-suggestions', aiLimiter, async (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini notification draft generation failed.';
-    return res.status(502).json({ error: message });
+    const { status, message } = classifyAiError(err, 'Gemini notification draft generation failed.');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -877,8 +927,8 @@ async function handleNovaConversation(req: express.Request, res: express.Respons
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Nova AI request failed.';
-    return res.status(502).json({ error: errMsg });
+    const { status, message } = classifyAiError(err, 'Nova AI request failed.');
+    return res.status(status).json({ error: message });
   }
 }
 
@@ -1160,26 +1210,46 @@ app.post('/api/ai/nexa/stream', aiLimiter, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  res.write(': connected\n\n');
 
   let closed = false;
-  req.on('close', () => {
-    closed = true;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      closed = true;
+    }
   });
 
   try {
-    const stream = await ai.models.generateContentStream({
-      model: GEMINI_MODEL,
-      contents: contents as never,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
+    let stream: Awaited<ReturnType<typeof ai.models.generateContentStream>> | null = null;
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      try {
+        stream = await ai.models.generateContentStream({
+          model: GEMINI_MODEL,
+          contents: contents as never,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        break;
+      } catch (err) {
+        const info = classifyAiError(err);
+        if (info.status !== 503 || attempt === 1 || closed) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+
+    if (!stream) {
+      throw new Error('NEXA AI stream unavailable.');
+    }
 
     let fullText = '';
     for await (const chunk of stream) {
-      if (closed) break;
+      if (closed || res.writableEnded) break;
       const chunkText = chunk.text || '';
       if (chunkText) {
         fullText += chunkText;
@@ -1187,7 +1257,7 @@ app.post('/api/ai/nexa/stream', aiLimiter, async (req, res) => {
       }
     }
 
-    if (!closed) {
+    if (!closed && !res.writableEnded) {
       const { cleanText, followUps } = extractFollowUps(fullText);
       res.write(
         `data: ${JSON.stringify({
@@ -1202,9 +1272,9 @@ app.post('/api/ai/nexa/stream', aiLimiter, async (req, res) => {
       res.end();
     }
   } catch (err) {
-    if (!closed) {
-      const errMsg = err instanceof Error ? err.message : 'NEXA AI streaming failed.';
-      res.write(`data: ${JSON.stringify({ type: 'error', error: errMsg })}\n\n`);
+    if (!closed && !res.writableEnded) {
+      const { message } = classifyAiError(err, 'NEXA AI streaming failed.');
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
       res.end();
     }
   }
@@ -1252,9 +1322,8 @@ app.post('/api/ai/nexa', aiLimiter, async (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    return res.status(502).json({
-      error: err instanceof Error ? err.message : 'NEXA AI request failed.',
-    });
+    const { status, message } = classifyAiError(err, 'NEXA AI request failed.');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -1393,9 +1462,8 @@ app.post('/api/ai/tools', aiLimiter, async (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {
-    return res.status(502).json({
-      error: err instanceof Error ? err.message : 'AI Tool execution failed.',
-    });
+    const { status, message } = classifyAiError(err, 'AI Tool execution failed.');
+    return res.status(status).json({ error: message });
   }
 });
 

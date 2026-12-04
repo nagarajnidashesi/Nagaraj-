@@ -1071,9 +1071,11 @@ export function SmartLearningView({
 
             {/* Embedded NEXA AI Teacher Calibrated to Selected Class & Subject */}
             <NovaChatPanel
+              key={`nexa_cls_${selectedGrade}`}
               userName={actor.name}
               userRole={userRole}
               storageScope={`${actor.uid}_class_${selectedGrade}`}
+              cloudUserId={actor.uid}
               variant="embedded"
               initialClassLevel={className}
               initialSubject={activeChapter?.subjectName || (selectedSubject !== 'All' ? selectedSubject : standardSubjects[3])}
